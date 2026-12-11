@@ -1,28 +1,27 @@
 <Window x:Class="ServerUpdateManager.App.Views.LoginWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Server Update Manager – prihlásenie" Width="420" SizeToContent="Height"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Width="420" SizeToContent="Height"
         WindowStartupLocation="CenterScreen" ResizeMode="NoResize">
     <StackPanel Margin="16">
-        <TextBlock Text="Účet, pod ktorým sa nástroj pripája na servery a do AD." TextWrapping="Wrap" Margin="0,0,0,12" />
+        <TextBlock Text="The account the tool uses to connect to servers and to AD." TextWrapping="Wrap" Margin="0,0,0,12" />
 
-        <TextBlock Text="Doména (DNS meno, napr. corp.example.com)" />
+        <TextBlock Text="Domain (DNS name, e.g. corp.example.com)" />
         <TextBox x:Name="DomainBox" Margin="0,2,0,8" />
 
-        <TextBlock Text="Používateľ" />
+        <TextBlock Text="User name" />
         <TextBox x:Name="UserBox" Margin="0,2,0,8" />
 
-        <TextBlock Text="Heslo" />
+        <TextBlock Text="Password" />
         <PasswordBox x:Name="PasswordBox" Margin="0,2,0,8" />
 
-        <CheckBox x:Name="HttpsBox" Content="WinRM najprv cez HTTPS (5986)" Margin="0,4,0,2" />
-        <CheckBox x:Name="FallbackBox" Content="Ak HTTPS nejde, použiť HTTP (5985)" Margin="0,2,0,12" />
+        <CheckBox x:Name="HttpsBox" Content="Try WinRM over HTTPS (5986) first" Margin="0,4,0,2" />
+        <CheckBox x:Name="FallbackBox" Content="If HTTPS fails, use HTTP (5985)" Margin="0,2,0,12" />
 
         <TextBlock x:Name="ErrorText" Foreground="Firebrick" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed" />
 
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button x:Name="LoginButton" Content="Prihlásiť" IsDefault="True" Click="OnLogin" />
-            <Button Content="Zrušiť" IsCancel="True" Margin="0" />
+            <Button x:Name="LoginButton" Content="Sign in" IsDefault="True" Click="OnLogin" />
+            <Button Content="Cancel" IsCancel="True" Margin="0" />
         </StackPanel>
     </StackPanel>
 </Window>

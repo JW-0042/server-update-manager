@@ -50,7 +50,7 @@ public sealed class CimRemoteServerService : IRemoteServerService
         }
 
         throw new RemoteOperationException(
-            last is CimException cex ? $"Nedostupný cez HTTPS ani HTTP: {CimErrors.Describe(cex)}" : "Nedostupný.", last);
+            last is CimException cex ? $"Unreachable over HTTPS and HTTP: {CimErrors.Describe(cex)}" : "Unreachable.", last);
     }
 
     private List<WinRmTransport> TransportOrder(string host, AppSettings settings)
@@ -81,7 +81,7 @@ public sealed class CimRemoteServerService : IRemoteServerService
         try
         {
             if (!session.TestConnection(out var identity, out var error))
-                throw error ?? throw new RemoteOperationException("Test spojenia zlyhal.");
+                throw error ?? throw new RemoteOperationException("Connection test failed.");
             identity?.Dispose();
             return session;
         }
@@ -266,7 +266,7 @@ internal sealed class CimServerConnection : IServerConnection
                 using var r = _session.InvokeMethod(Cimv2, list.First(), "Win32ShutdownTracker", args, Options(ct));
                 var rv = Cim.ToUInt(r.ReturnValue?.Value);
                 if (rv != 0)
-                    throw new RemoteOperationException($"Win32ShutdownTracker vrátil {rv} (0x{rv:X}).");
+                    throw new RemoteOperationException($"Win32ShutdownTracker returned {rv} (0x{rv:X}).");
             }
             catch (CimException ex) when (CimErrors.IsConnectionLost(ex))
             {

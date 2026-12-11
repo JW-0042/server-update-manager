@@ -8,7 +8,7 @@
                  VerticalScrollBarVisibility="Auto" Margin="0,0,0,12" />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
             <Button Content="OK" IsDefault="True" Click="OnOk" />
-            <Button Content="Zrušiť" IsCancel="True" Margin="0" />
+            <Button Content="Cancel" IsCancel="True" Margin="0" />
         </StackPanel>
     </StackPanel>
 </Window>

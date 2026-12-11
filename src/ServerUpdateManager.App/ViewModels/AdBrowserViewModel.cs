@@ -25,7 +25,7 @@ public sealed partial class AdBrowserViewModel : ObservableObject
         // Show the last result at once; a new search refreshes it.
         _all = JsonFile.Load(services.Paths.AdCacheFile, () => new List<AdComputer>());
         ApplyFilter();
-        if (_all.Count > 0) Status = $"Z cache: {_all.Count} serverov. Vyhľadať = načítať znova z AD.";
+        if (_all.Count > 0) Status = $"From cache: {_all.Count} servers. Search reloads them from AD.";
     }
 
     public ObservableCollection<GroupViewModel> Groups => _main.Groups;
@@ -60,7 +60,7 @@ public sealed partial class AdBrowserViewModel : ObservableObject
     private async Task Search()
     {
         IsSearching = true;
-        Status = "Hľadám v AD…";
+        Status = "Searching AD…";
         try
         {
             // The name filter is applied locally, so one AD query serves every later filter.
@@ -72,7 +72,7 @@ public sealed partial class AdBrowserViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            Status = "Chyba: " + ex.Message;
+            Status = "Error: " + ex.Message;
         }
         finally
         {
@@ -89,7 +89,7 @@ public sealed partial class AdBrowserViewModel : ObservableObject
             && (!HideInactive || c.LastLogon is null || c.LastLogon >= cutoff));
         Results.Clear();
         foreach (var c in items) Results.Add(c);
-        Status = $"Zobrazených {Results.Count} z {_all.Count} serverov";
+        Status = $"Showing {Results.Count} of {_all.Count} servers";
     }
 
     /// <summary>Substring match, or a wildcard pattern when the text contains '*'.</summary>
@@ -107,7 +107,7 @@ public sealed partial class AdBrowserViewModel : ObservableObject
     private void AddToGroup()
     {
         _main.AddToGroup(TargetGroup!, _selected.Select(c => c.HostName));
-        Status = $"Pridaných {_selected.Count} serverov do skupiny {TargetGroup!.Name}";
+        Status = $"Added {_selected.Count} servers to group {TargetGroup!.Name}";
     }
 
     private bool HasSelection() => _selected.Count > 0;
@@ -115,11 +115,11 @@ public sealed partial class AdBrowserViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(HasSelection))]
     private void NewGroupFromSelection()
     {
-        var name = _main.Dialogs.AskText("Nová skupina", $"Názov skupiny pre {_selected.Count} serverov:");
+        var name = _main.Dialogs.AskText("New group", $"Name of the group for {_selected.Count} servers:");
         if (string.IsNullOrWhiteSpace(name)) return;
         var g = _main.CreateGroup(name);
         _main.AddToGroup(g, _selected.Select(c => c.HostName));
         TargetGroup = g;
-        Status = $"Vytvorená skupina {g.Name} s {_selected.Count} servermi";
+        Status = $"Created group {g.Name} with {_selected.Count} servers";
     }
 }

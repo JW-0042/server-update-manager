@@ -10,6 +10,7 @@ public partial class LoginWindow : Window
     public LoginWindow(AppServices services)
     {
         InitializeComponent();
+        Title = AppInfo.Title("sign in");
         _services = services;
         var s = services.Settings;
         DomainBox.Text = string.IsNullOrEmpty(s.Domain) ? Environment.GetEnvironmentVariable("USERDNSDOMAIN") ?? "" : s.Domain;
@@ -29,7 +30,7 @@ public partial class LoginWindow : Window
 
         if (domain.Length == 0 || user.Length == 0 || PasswordBox.SecurePassword.Length == 0)
         {
-            ShowError("Vyplňte doménu, používateľa aj heslo.");
+            ShowError("Enter the domain, user name and password.");
             return;
         }
 
@@ -46,7 +47,7 @@ public partial class LoginWindow : Window
             s.PreferHttps = HttpsBox.IsChecked == true;
             s.AllowHttpFallback = FallbackBox.IsChecked == true;
             _services.SaveSettings();
-            _services.Log.Write(_services.OperatorName, "-", "Prihlásenie", "OK");
+            _services.Log.Write(_services.OperatorName, "-", "Sign-in", "OK");
 
             DialogResult = true;
         }

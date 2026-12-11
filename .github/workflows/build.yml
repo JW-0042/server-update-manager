@@ -28,7 +28,12 @@ jobs:
         run: dotnet test tests/ServerUpdateManager.Tests -c Release
 
       - name: Publish single-file exe
-        run: dotnet publish src/ServerUpdateManager.App -c Release -o publish
+        shell: pwsh
+        run: |
+          # On a v* tag the tag is the version (v0.2.0 -> 0.2.0); otherwise <Version> from Directory.Build.props.
+          $extra = @()
+          if ('${{ github.ref }}' -like 'refs/tags/v*') { $extra += "-p:Version=$('${{ github.ref_name }}'.Substring(1))" }
+          dotnet publish src/ServerUpdateManager.App -c Release -o publish @extra
 
       - name: Add signing script and readme
         shell: pwsh
@@ -58,7 +63,7 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @files --repo $repo --clobber
           } else {
-            $notes = "Nepodpísaný build z commitu ${{ github.sha }}. Podpíšte ho cez Sign-Tool.ps1 na PC s certifikátom."
+            $notes = "Unsigned build of commit ${{ github.sha }}. Sign it with Sign-Tool.ps1 on the PC that has the certificate."
             gh release create $tag @files --repo $repo --title "Server Update Manager $tag" --notes $notes
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

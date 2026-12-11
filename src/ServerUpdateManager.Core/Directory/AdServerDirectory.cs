@@ -46,7 +46,7 @@ public sealed class AdServerDirectory : IServerDirectory
         }
         catch (System.Runtime.InteropServices.COMException ex)
         {
-            throw new InvalidOperationException($"Prihlásenie do domény zlyhalo: {ex.Message.Trim()}", ex);
+            throw new InvalidOperationException($"Domain sign-in failed: {ex.Message.Trim()}", ex);
         }
     }, ct);
 
@@ -55,7 +55,7 @@ public sealed class AdServerDirectory : IServerDirectory
         {
             using var rootDse = Entry("RootDSE");
             var baseDn = string.IsNullOrWhiteSpace(searchBase)
-                ? rootDse.Properties["defaultNamingContext"].Value?.ToString() ?? throw new InvalidOperationException("Nenašiel som defaultNamingContext.")
+                ? rootDse.Properties["defaultNamingContext"].Value?.ToString() ?? throw new InvalidOperationException("defaultNamingContext not found.")
                 : searchBase.Trim();
 
             using var root = Entry(baseDn);
