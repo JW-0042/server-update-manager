@@ -50,12 +50,12 @@
                 </ContextMenu>
             </DataGrid.ContextMenu>
             <DataGrid.Columns>
-                <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="140" />
-                <DataGridTextColumn Header="DNS name" Binding="{Binding DnsHostName}" Width="220" />
-                <DataGridTextColumn Header="OS" Binding="{Binding OperatingSystem}" Width="200" />
-                <DataGridTextColumn Header="Last logon" Binding="{Binding LastLogon, StringFormat=d}" Width="130" />
-                <DataGridTextColumn Header="OU" Binding="{Binding Container}" Width="*" />
-                <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="160" />
+                <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="Auto" />
+                <DataGridTextColumn Header="DNS name" Binding="{Binding DnsHostName}" Width="Auto" />
+                <DataGridTextColumn Header="OS" Binding="{Binding OperatingSystem}" Width="Auto" />
+                <DataGridTextColumn Header="Last logon" Binding="{Binding LastLogon, StringFormat=d}" Width="Auto" />
+                <DataGridTextColumn Header="OU" Binding="{Binding Container}" Width="*" MinWidth="140" />
+                <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="Auto" />
             </DataGrid.Columns>
         </DataGrid>
     </DockPanel>

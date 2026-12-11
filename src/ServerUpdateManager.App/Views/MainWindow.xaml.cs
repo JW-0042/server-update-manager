@@ -83,7 +83,9 @@ public partial class MainWindow : Window
 
     private void OnServerDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (ServerGrid.SelectedItem is ServerRowViewModel row) Vm.ShowDetailCommand.Execute(row);
+        var rowElement = FindVisualParent<DataGridRow>(e.OriginalSource as DependencyObject);
+        if (rowElement?.Item is ServerRowViewModel row)
+            Vm.ShowDetailCommand.Execute(row);
     }
 
     private void OnServerRightClick(object sender, MouseButtonEventArgs e)

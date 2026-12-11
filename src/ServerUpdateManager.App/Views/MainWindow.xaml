@@ -118,20 +118,20 @@
                         </ContextMenu>
                     </DataGrid.ContextMenu>
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="Server" Binding="{Binding Host}" Width="200" />
-                        <DataGridTextColumn Header="WinRM" Binding="{Binding Connection}" Width="60" />
-                        <DataGridTextColumn Header="OS" Binding="{Binding OperatingSystem}" Width="170" />
-                        <DataGridTextColumn Header="IIS" Binding="{Binding IisText}" Width="95" />
-                        <DataGridTextColumn x:Name="Iis2BleedColumn" Header="IIS2Bleed" Binding="{Binding Iis2BleedText}" Width="75" Visibility="Collapsed" />
-                        <DataGridTextColumn x:Name="NemesIisColumn" Header="NemesIIS" Binding="{Binding NemesIisText}" Width="75" Visibility="Collapsed" />
-                        <DataGridTextColumn x:Name="Cve2026105519Column" Header="CVE-2026-105519" Binding="{Binding Cve2026105519Text}" Width="110" Visibility="Collapsed" />
-                        <DataGridTextColumn Header="Updates" Binding="{Binding UpdateCount}" Width="60" />
-                        <DataGridTextColumn Header="Last update" Binding="{Binding LastUpdateInstalled, StringFormat=d}" Width="90" />
-                        <DataGridTextColumn Header="Pending restart" Binding="{Binding RebootText}" Width="150" />
-                        <DataGridTextColumn Header="Last boot" Binding="{Binding LastBoot, StringFormat=g}" Width="120" />
-                        <DataGridTextColumn Header="Uptime" Binding="{Binding UptimeText}" SortMemberPath="Uptime" Width="90" />
-                        <DataGridTextColumn Header="Job" Binding="{Binding JobState}" Width="90" />
-                        <DataGridTemplateColumn Header="Progress" Width="90">
+                        <DataGridTextColumn Header="Server" Binding="{Binding Host}" Width="Auto" MinWidth="110" />
+                        <DataGridTextColumn Header="WinRM" Binding="{Binding Connection}" Width="Auto" />
+                        <DataGridTextColumn Header="OS" Binding="{Binding OperatingSystem}" Width="Auto" />
+                        <DataGridTextColumn Header="IIS" Binding="{Binding IisText}" Width="Auto" />
+                        <DataGridTextColumn x:Name="Iis2BleedColumn" Header="IIS2Bleed" Binding="{Binding Iis2BleedText}" Width="Auto" Visibility="Collapsed" />
+                        <DataGridTextColumn x:Name="NemesIisColumn" Header="NemesIIS" Binding="{Binding NemesIisText}" Width="Auto" Visibility="Collapsed" />
+                        <DataGridTextColumn x:Name="Cve2026105519Column" Header="CVE-2026-105519" Binding="{Binding Cve2026105519Text}" Width="Auto" Visibility="Collapsed" />
+                        <DataGridTextColumn Header="Updates" Binding="{Binding UpdateCount}" Width="Auto" />
+                        <DataGridTextColumn Header="Last update" Binding="{Binding LastUpdateInstalled, StringFormat=d}" Width="Auto" />
+                        <DataGridTextColumn Header="Pending restart" Binding="{Binding RebootText}" Width="Auto" />
+                        <DataGridTextColumn Header="Last boot" Binding="{Binding LastBoot, StringFormat=g}" Width="Auto" />
+                        <DataGridTextColumn Header="Uptime" Binding="{Binding UptimeText}" SortMemberPath="Uptime" Width="Auto" />
+                        <DataGridTextColumn Header="Job" Binding="{Binding JobState}" Width="Auto" />
+                        <DataGridTemplateColumn Header="Progress" Width="70">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <ProgressBar Value="{Binding Progress}" Height="12" Margin="2"
@@ -139,7 +139,7 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTextColumn Header="Message" Binding="{Binding Message}" Width="*" />
+                        <DataGridTextColumn Header="Message" Binding="{Binding Message}" Width="*" MinWidth="120" />
                     </DataGrid.Columns>
                 </DataGrid>
             </DockPanel>

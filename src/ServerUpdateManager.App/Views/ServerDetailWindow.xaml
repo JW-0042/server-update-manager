@@ -41,21 +41,21 @@
             <TextBlock Grid.Row="0" Text="Software Center updates" FontWeight="SemiBold" Margin="0,0,0,4" />
             <DataGrid Grid.Row="1" ItemsSource="{Binding Updates}">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="KB" Binding="{Binding Kb}" Width="90" />
-                    <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*" />
-                    <DataGridTextColumn Header="State" Binding="{Binding StateText}" Width="170" />
-                    <DataGridTextColumn Header="%" Binding="{Binding PercentComplete}" Width="40" />
-                    <DataGridTextColumn Header="Deadline" Binding="{Binding Deadline, StringFormat=g}" Width="120" />
-                    <DataGridTextColumn Header="Error" Binding="{Binding ErrorText}" Width="90" />
+                    <DataGridTextColumn Header="KB" Binding="{Binding Kb}" Width="Auto" />
+                    <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*" MinWidth="180" />
+                    <DataGridTextColumn Header="State" Binding="{Binding StateText}" Width="Auto" />
+                    <DataGridTextColumn Header="%" Binding="{Binding PercentComplete}" Width="Auto" />
+                    <DataGridTextColumn Header="Deadline" Binding="{Binding Deadline, StringFormat=g}" Width="Auto" />
+                    <DataGridTextColumn Header="Error" Binding="{Binding ErrorText}" Width="Auto" />
                 </DataGrid.Columns>
             </DataGrid>
 
             <TextBlock Grid.Row="2" Text="Last 5 installed updates" FontWeight="SemiBold" Margin="0,10,0,4" />
             <DataGrid Grid.Row="3" ItemsSource="{Binding RecentInstalledUpdates}">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="KB" Binding="{Binding HotFixId}" Width="110" />
+                    <DataGridTextColumn Header="KB" Binding="{Binding HotFixId}" Width="Auto" />
                     <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="*" />
-                    <DataGridTextColumn Header="Installed on" Binding="{Binding InstalledOn, StringFormat=d}" Width="130" />
+                    <DataGridTextColumn Header="Installed on" Binding="{Binding InstalledOn, StringFormat=d}" Width="Auto" />
                 </DataGrid.Columns>
             </DataGrid>
         </Grid>
