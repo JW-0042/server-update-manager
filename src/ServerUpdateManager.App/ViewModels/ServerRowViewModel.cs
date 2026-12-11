@@ -42,7 +42,7 @@ public sealed partial class ServerRowViewModel : ObservableObject
         Updates = s.Updates;
         UpdateCount = s.ConfigMgrClientPresent ? s.Updates.Count(u => !u.EvaluationState.NeedsReboot()) : null;
         ApplyReboot(s.Reboot);
-        if (!s.ConfigMgrClientPresent) Message = "ConfigMgr klient nie je nainštalovaný";
+        if (!s.ConfigMgrClientPresent) Message = "ConfigMgr client is not installed";
         UpdateHealth();
     }
 
@@ -50,7 +50,7 @@ public sealed partial class ServerRowViewModel : ObservableObject
     {
         Reboot = r;
         RebootPending = r.IsPending;
-        RebootText = r.IsPending ? "Áno: " + string.Join(", ", r.Reasons.Where(x => !x.EndsWith("(info)"))) : "Nie";
+        RebootText = r.IsPending ? "Yes: " + string.Join(", ", r.Reasons.Where(x => !x.EndsWith("(info)"))) : "No";
         UpdateHealth();
     }
 

@@ -59,23 +59,23 @@ public sealed class ServerOperations
         var settings = _settings();
         using var c = await _remote.ConnectAsync(host, ct).ConfigureAwait(false);
 
-        progress?.Report(new("Zisťujem updaty"));
+        progress?.Report(new("Checking updates"));
         var updates = await c.GetUpdatesAsync(ct).ConfigureAwait(false);
         var toInstall = updates.Where(u => u.EvaluationState.IsInstallable()).ToList();
         var alreadyRunning = updates.Where(u => u.EvaluationState.IsInProgress()).ToList();
 
         if (toInstall.Count == 0 && alreadyRunning.Count == 0)
         {
-            progress?.Report(new("Žiadne updaty na inštaláciu", 100));
+            progress?.Report(new("No updates to install", 100));
             return Summarize(0, updates, timedOut: false);
         }
 
         if (toInstall.Count > 0)
         {
-            progress?.Report(new($"Spúšťam inštaláciu {toInstall.Count} updatov", 0));
+            progress?.Report(new($"Starting installation of {toInstall.Count} updates", 0));
             var rv = await c.InstallUpdatesAsync(toInstall.Select(u => u.UpdateId).ToList(), ct).ConfigureAwait(false);
             if (rv != 0)
-                throw new RemoteOperationException($"InstallUpdates vrátil chybu 0x{rv:X8}.");
+                throw new RemoteOperationException($"InstallUpdates returned error 0x{rv:X8}.");
         }
 
         var tracked = new HashSet<string>(toInstall.Concat(alreadyRunning).Select(u => u.UpdateId), StringComparer.OrdinalIgnoreCase);
@@ -95,7 +95,7 @@ public sealed class ServerOperations
             var percent = tracked.Count == 0 ? 100 : (int)((tracked.Count - running.Count) * 100.0 / tracked.Count
                 + running.Sum(u => u.PercentComplete) / (double)tracked.Count);
             progress?.Report(new(
-                running.Count == 0 ? "Inštalácia dokončená" : $"Inštaluje sa: {tracked.Count - running.Count}/{tracked.Count} hotových",
+                running.Count == 0 ? "Installation finished" : $"Installing: {tracked.Count - running.Count}/{tracked.Count} done",
                 Math.Clamp(percent, 0, 100)));
 
             if (running.Count == 0)
@@ -133,7 +133,7 @@ public sealed class ServerOperations
         {
             previousBoot = (await c.GetOperatingSystemAsync(ct).ConfigureAwait(false)).LastBootUpTime;
             hasCcm = await c.GetCcmExecStateAsync(ct).ConfigureAwait(false) is not null;
-            progress?.Report(new("Reštartujem"));
+            progress?.Report(new("Restarting"));
             await c.RestartAsync(comment, ct).ConfigureAwait(false);
         }
 
@@ -149,25 +149,25 @@ public sealed class ServerOperations
                 var boot = (await c.GetOperatingSystemAsync(ct).ConfigureAwait(false)).LastBootUpTime;
                 if (boot <= previousBoot)
                 {
-                    progress?.Report(new($"Čakám na vypnutie ({waited} s)"));
+                    progress?.Report(new($"Waiting for shutdown ({waited} s)"));
                     continue;
                 }
 
                 if (hasCcm && !string.Equals(await c.GetCcmExecStateAsync(ct).ConfigureAwait(false), "Running", StringComparison.OrdinalIgnoreCase))
                 {
-                    progress?.Report(new($"Server beží, čakám na CcmExec ({waited} s)"));
+                    progress?.Report(new($"Server is up, waiting for CcmExec ({waited} s)"));
                     continue;
                 }
 
-                progress?.Report(new("Online po reštarte", 100));
+                progress?.Report(new("Online after restart", 100));
                 return boot;
             }
             catch (RemoteOperationException)
             {
-                progress?.Report(new($"Čakám na návrat servera ({waited} s)"));
+                progress?.Report(new($"Waiting for the server to come back ({waited} s)"));
             }
         }
 
-        throw new RemoteOperationException($"Server sa do {settings.RebootTimeoutMinutes} min po reštarte neozval.");
+        throw new RemoteOperationException($"Server did not come back within {settings.RebootTimeoutMinutes} min after the restart.");
     }
 }

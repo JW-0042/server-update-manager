@@ -1,13 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    Podpíše ServerUpdateManager.exe code-signing certifikátom z tohto PC.
+    Signs ServerUpdateManager.exe with a code-signing certificate on this PC.
 
 .DESCRIPTION
-    Spustite na PC, kde je podpisový certifikát (v úložisku CurrentUser\My alebo LocalMachine\My,
-    aj na USB tokene, ak má nainštalovaný ovládač). Používa len vstavaný Windows PowerShell 5.1
-    (Set-AuthenticodeSignature), netreba Windows SDK ani signtool.exe.
+    Run it on the PC that holds the signing certificate (in the CurrentUser\My or LocalMachine\My store,
+    a USB token works too if its driver is installed). It uses only the built-in Windows PowerShell 5.1
+    (Set-AuthenticodeSignature), so neither the Windows SDK nor signtool.exe is needed.
 
-    Podpis je SHA256 s časovou pečiatkou, takže platí aj po expirácii certifikátu.
+    The signature is SHA256 with a timestamp, so it stays valid after the certificate expires.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\Sign-Tool.ps1
@@ -17,10 +17,10 @@
 #>
 [CmdletBinding()]
 param(
-    # Súbor na podpísanie. Predvolene ServerUpdateManager.exe vedľa tohto skriptu.
+    # File to sign. Defaults to ServerUpdateManager.exe next to this script.
     [string]$Path = (Join-Path $PSScriptRoot 'ServerUpdateManager.exe'),
 
-    # Odtlačok certifikátu. Bez neho skript ponúkne výber.
+    # Certificate thumbprint. Without it the script lets you choose.
     [string]$Thumbprint,
 
     # RFC 3161 timestamp server.
@@ -30,7 +30,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 if (-not (Test-Path -LiteralPath $Path)) {
-    throw "Súbor neexistuje: $Path"
+    throw "File not found: $Path"
 }
 $Path = (Resolve-Path -LiteralPath $Path).Path
 
@@ -43,46 +43,46 @@ $certs = @(
 
 if ($Thumbprint) {
     $cert = $certs | Where-Object { $_.Thumbprint -eq ($Thumbprint -replace '\s', '').ToUpperInvariant() }
-    if (-not $cert) { throw "Platný code-signing certifikát s odtlačkom $Thumbprint sa nenašiel." }
+    if (-not $cert) { throw "No valid code-signing certificate with thumbprint $Thumbprint was found." }
 }
 elseif ($certs.Count -eq 0) {
-    throw 'Na tomto PC sa nenašiel platný code-signing certifikát so súkromným kľúčom.'
+    throw 'No valid code-signing certificate with a private key was found on this PC.'
 }
 elseif ($certs.Count -eq 1) {
     $cert = $certs[0]
 }
 else {
-    Write-Host 'Nájdené code-signing certifikáty:'
+    Write-Host 'Code-signing certificates found:'
     for ($i = 0; $i -lt $certs.Count; $i++) {
         $c = $certs[$i]
-        Write-Host ("  [{0}] {1}  (platný do {2:d}, {3})" -f ($i + 1), $c.Subject, $c.NotAfter, $c.Thumbprint)
+        Write-Host ("  [{0}] {1}  (valid until {2:d}, {3})" -f ($i + 1), $c.Subject, $c.NotAfter, $c.Thumbprint)
     }
-    $choice = Read-Host 'Vyberte číslo certifikátu'
+    $choice = Read-Host 'Enter the number of the certificate'
     $index = 0
     if (-not [int]::TryParse($choice, [ref]$index) -or $index -lt 1 -or $index -gt $certs.Count) {
-        throw 'Neplatná voľba.'
+        throw 'Invalid choice.'
     }
     $cert = $certs[$index - 1]
 }
 
-Write-Host "Podpisujem: $Path"
-Write-Host "Certifikát: $($cert.Subject) ($($cert.Thumbprint))"
+Write-Host "Signing:     $Path"
+Write-Host "Certificate: $($cert.Subject) ($($cert.Thumbprint))"
 
 $result = Set-AuthenticodeSignature -FilePath $Path -Certificate $cert -HashAlgorithm SHA256 `
     -TimestampServer $TimestampServer -IncludeChain NotRoot
 
 if ($result.Status -ne 'Valid') {
-    throw "Podpis zlyhal: $($result.Status) – $($result.StatusMessage)"
+    throw "Signing failed: $($result.Status) - $($result.StatusMessage)"
 }
 
 $check = Get-AuthenticodeSignature -FilePath $Path
 if ($check.Status -ne 'Valid') {
-    throw "Overenie podpisu zlyhalo: $($check.Status) – $($check.StatusMessage)"
+    throw "Signature check failed: $($check.Status) - $($check.StatusMessage)"
 }
 
 $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 Write-Host ''
-Write-Host 'Hotovo, podpis je platný.' -ForegroundColor Green
-Write-Host "Podpísal:     $($check.SignerCertificate.Subject)"
-Write-Host "Časová pečiatka: $($check.TimeStamperCertificate.Subject)"
-Write-Host "SHA256:       $hash"
+Write-Host 'Done, the signature is valid.' -ForegroundColor Green
+Write-Host "Signed by:   $($check.SignerCertificate.Subject)"
+Write-Host "Timestamp:   $($check.TimeStamperCertificate.Subject)"
+Write-Host "SHA256:      $hash"

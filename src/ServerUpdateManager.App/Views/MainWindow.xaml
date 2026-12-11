@@ -1,8 +1,7 @@
 <Window x:Class="ServerUpdateManager.App.Views.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:vm="clr-namespace:ServerUpdateManager.App.ViewModels"
-        Title="Server Update Manager" Width="1280" Height="800" MinWidth="900" MinHeight="500"
+        xmlns:vm="clr-namespace:ServerUpdateManager.App.ViewModels" Width="1280" Height="800" MinWidth="900" MinHeight="500"
         WindowStartupLocation="CenterScreen">
     <Window.Resources>
         <Style x:Key="RowStyle" TargetType="DataGridRow">
@@ -26,9 +25,9 @@
             <DockPanel>
                 <TextBlock DockPanel.Dock="Right" Text="{Binding SignedInAs}" VerticalAlignment="Center" Foreground="#555" />
                 <StackPanel Orientation="Horizontal">
-                    <Button Content="AD prehliadač…" Command="{Binding OpenAdBrowserCommand}" />
+                    <Button Content="AD browser…" Command="{Binding OpenAdBrowserCommand}" />
                     <Button Content="Export CSV" Command="{Binding ExportCsvCommand}" />
-                    <Button Content="Priečinok s logmi" Command="{Binding OpenLogFolderCommand}" />
+                    <Button Content="Log folder" Command="{Binding OpenLogFolderCommand}" />
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -54,13 +53,13 @@
 
             <!-- groups -->
             <DockPanel Margin="8">
-                <TextBlock DockPanel.Dock="Top" Text="Skupiny" FontWeight="SemiBold" Margin="0,0,0,4" />
-                <TextBlock DockPanel.Dock="Top" Text="Ctrl/Shift = viac skupín naraz" Foreground="#777" FontSize="11" Margin="0,0,0,4" />
+                <TextBlock DockPanel.Dock="Top" Text="Groups" FontWeight="SemiBold" Margin="0,0,0,4" />
+                <TextBlock DockPanel.Dock="Top" Text="Ctrl/Shift = several groups at once" Foreground="#777" FontSize="11" Margin="0,0,0,4" />
                 <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
-                    <Button Content="Nová" Command="{Binding NewGroupCommand}" MinWidth="60" Margin="0,0,4,4" />
-                    <Button Content="Premenovať" Command="{Binding RenameGroupCommand}" MinWidth="60" Margin="0,0,4,4" />
-                    <Button Content="Zmazať" Command="{Binding DeleteGroupCommand}" MinWidth="60" Margin="0,0,4,4" />
-                    <Button Content="+ Servery" Command="{Binding AddServersCommand}" MinWidth="60" Margin="0,0,4,4" />
+                    <Button Content="New" Command="{Binding NewGroupCommand}" MinWidth="60" Margin="0,0,4,4" />
+                    <Button Content="Rename" Command="{Binding RenameGroupCommand}" MinWidth="60" Margin="0,0,4,4" />
+                    <Button Content="Delete" Command="{Binding DeleteGroupCommand}" MinWidth="60" Margin="0,0,4,4" />
+                    <Button Content="+ Servers" Command="{Binding AddServersCommand}" MinWidth="60" Margin="0,0,4,4" />
                     <Button Content="Import" Command="{Binding ImportGroupsCommand}" MinWidth="60" Margin="0,0,4,4" />
                     <Button Content="Export" Command="{Binding ExportGroupsCommand}" MinWidth="60" Margin="0,0,4,4" />
                 </WrapPanel>
@@ -74,22 +73,22 @@
             <DockPanel Grid.Column="2" Margin="8">
                 <StackPanel DockPanel.Dock="Top">
                     <WrapPanel Margin="0,0,0,6">
-                        <Button Content="Zistiť stav" Command="{Binding ScanCommand}" />
-                        <Button Content="Inštalovať updaty" Command="{Binding InstallCommand}" FontWeight="SemiBold" />
-                        <Button Content="Skontrolovať reboot" Command="{Binding CheckRebootCommand}" />
-                        <Button Content="Reštartovať" Command="{Binding RestartCommand}" />
+                        <Button Content="Check status" Command="{Binding ScanCommand}" />
+                        <Button Content="Install updates" Command="{Binding InstallCommand}" FontWeight="SemiBold" />
+                        <Button Content="Check restart" Command="{Binding CheckRebootCommand}" />
+                        <Button Content="Restart" Command="{Binding RestartCommand}" />
                         <Button Content="SCCM scan" Command="{Binding TriggerScanCommand}" ToolTip="Software Updates Scan + Deployment Evaluation Cycle" />
-                        <Button Content="Zrušiť úlohu" Command="{Binding CancelJobCommand}" />
+                        <Button Content="Cancel job" Command="{Binding CancelJobCommand}" />
                     </WrapPanel>
                     <WrapPanel Margin="0,0,0,6">
-                        <RadioButton Content="Paralelne, naraz max" IsChecked="{Binding Parallel}" VerticalAlignment="Center" GroupName="mode" />
+                        <RadioButton Content="In parallel, at most" IsChecked="{Binding Parallel}" VerticalAlignment="Center" GroupName="mode" />
                         <TextBox Text="{Binding MaxParallel, UpdateSourceTrigger=PropertyChanged}" Width="40" Margin="4,0,12,0" />
-                        <RadioButton Content="Postupne (jeden po druhom)" IsChecked="{Binding Parallel, Converter={StaticResource InvertBool}}" VerticalAlignment="Center" GroupName="mode" Margin="0,0,12,0" />
-                        <CheckBox Content="Zastaviť pri prvej chybe" IsChecked="{Binding StopOnError}" VerticalAlignment="Center" Margin="0,0,12,0" />
-                        <Button Content="Označiť pending reboot" Command="{Binding SelectPendingRebootCommand}" />
+                        <RadioButton Content="One by one" IsChecked="{Binding Parallel, Converter={StaticResource InvertBool}}" VerticalAlignment="Center" GroupName="mode" Margin="0,0,12,0" />
+                        <CheckBox Content="Stop at first error" IsChecked="{Binding StopOnError}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <Button Content="Select pending restart" Command="{Binding SelectPendingRebootCommand}" />
                     </WrapPanel>
                     <TextBlock Text="{Binding TargetDescription}" Foreground="#555" Margin="0,0,0,4"
-                               ToolTip="Bez označenia sa akcia týka všetkých serverov vybraných skupín." />
+                               ToolTip="With nothing selected, the action applies to all servers of the selected groups." />
                 </StackPanel>
 
                 <DataGrid x:Name="ServerGrid" ItemsSource="{Binding Servers}" SelectionMode="Extended"
@@ -99,11 +98,11 @@
                         <DataGridTextColumn Header="Server" Binding="{Binding Host}" Width="200" />
                         <DataGridTextColumn Header="WinRM" Binding="{Binding Connection}" Width="60" />
                         <DataGridTextColumn Header="OS" Binding="{Binding OperatingSystem}" Width="170" />
-                        <DataGridTextColumn Header="Updaty" Binding="{Binding UpdateCount}" Width="60" />
-                        <DataGridTextColumn Header="Pending reboot" Binding="{Binding RebootText}" Width="150" />
-                        <DataGridTextColumn Header="Posledný boot" Binding="{Binding LastBoot, StringFormat=g}" Width="120" />
-                        <DataGridTextColumn Header="Úloha" Binding="{Binding JobState}" Width="90" />
-                        <DataGridTemplateColumn Header="Priebeh" Width="90">
+                        <DataGridTextColumn Header="Updates" Binding="{Binding UpdateCount}" Width="60" />
+                        <DataGridTextColumn Header="Pending restart" Binding="{Binding RebootText}" Width="150" />
+                        <DataGridTextColumn Header="Last boot" Binding="{Binding LastBoot, StringFormat=g}" Width="120" />
+                        <DataGridTextColumn Header="Job" Binding="{Binding JobState}" Width="90" />
+                        <DataGridTemplateColumn Header="Progress" Width="90">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <ProgressBar Value="{Binding Progress}" Height="12" Margin="2"
@@ -111,7 +110,7 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTextColumn Header="Správa" Binding="{Binding Message}" Width="*" />
+                        <DataGridTextColumn Header="Message" Binding="{Binding Message}" Width="*" />
                     </DataGrid.Columns>
                 </DataGrid>
             </DockPanel>

@@ -31,7 +31,7 @@ public sealed class AppServices
     public ServerOperations Operations { get; }
     public IServerDirectory Directory { get; }
 
-    public AdminCredential Credential => _credential ?? throw new InvalidOperationException("Nie ste prihlásený.");
+    public AdminCredential Credential => _credential ?? throw new InvalidOperationException("Not signed in.");
 
     public string OperatorName => _credential?.DisplayName ?? Environment.UserName;
 

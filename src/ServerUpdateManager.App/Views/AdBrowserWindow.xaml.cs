@@ -7,7 +7,11 @@ namespace ServerUpdateManager.App.Views;
 
 public partial class AdBrowserWindow : Window
 {
-    public AdBrowserWindow() => InitializeComponent();
+    public AdBrowserWindow()
+    {
+        InitializeComponent();
+        Title = AppInfo.Title("AD browser");
+    }
 
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e) =>
         ((AdBrowserViewModel)DataContext).SetSelected(ResultGrid.SelectedItems.Cast<AdComputer>());

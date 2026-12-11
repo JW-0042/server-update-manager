@@ -11,6 +11,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Title = AppInfo.Title();
         DataContextChanged += (_, _) =>
         {
             if (DataContext is not MainViewModel vm) return;

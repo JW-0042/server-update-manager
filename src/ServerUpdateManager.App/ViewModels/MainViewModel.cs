@@ -45,7 +45,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     public IUiDialogs Dialogs { get; set; } = null!;
 
-    public string SignedInAs => $"Prihlásený: {_services.OperatorName}";
+    public string SignedInAs => $"Signed in as {_services.OperatorName}";
 
     public ObservableCollection<GroupViewModel> Groups { get; } = new();
     public ObservableCollection<ServerRowViewModel> Servers { get; } = new();
@@ -67,8 +67,8 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     public string TargetDescription => _selectedServers.Count > 0
-        ? $"Cieľ: {_selectedServers.Count} označených serverov"
-        : $"Cieľ: všetky zobrazené servery ({Servers.Count})";
+        ? $"Target: {_selectedServers.Count} selected servers"
+        : $"Target: all servers shown ({Servers.Count})";
 
     private IReadOnlyList<ServerRowViewModel> Targets() =>
         _selectedServers.Count > 0 ? _selectedServers.ToList() : Servers.ToList();
@@ -143,7 +143,7 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void NewGroup()
     {
-        var name = Dialogs.AskText("Nová skupina", "Názov skupiny:");
+        var name = Dialogs.AskText("New group", "Group name:");
         if (!string.IsNullOrWhiteSpace(name)) CreateGroup(name);
     }
 
@@ -153,7 +153,7 @@ public sealed partial class MainViewModel : ObservableObject
     private void RenameGroup()
     {
         var g = _selectedGroups[0];
-        var name = Dialogs.AskText("Premenovať skupinu", "Nový názov:", g.Name);
+        var name = Dialogs.AskText("Rename group", "New name:", g.Name);
         if (string.IsNullOrWhiteSpace(name)) return;
         g.Name = name.Trim();
         SaveGroups();
@@ -165,7 +165,7 @@ public sealed partial class MainViewModel : ObservableObject
     private void DeleteGroup()
     {
         var names = string.Join(", ", _selectedGroups.Select(g => g.Name));
-        if (!Dialogs.Confirm("Zmazať skupinu", $"Zmazať skupiny: {names}?\nServery v AD sa nemenia.")) return;
+        if (!Dialogs.Confirm("Delete group", $"Delete groups: {names}?\nNothing changes in AD.")) return;
         foreach (var g in _selectedGroups.ToList()) Groups.Remove(g);
         SaveGroups();
         SetSelectedGroups([]);
@@ -174,7 +174,7 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(OneGroupSelected))]
     private void AddServers()
     {
-        var text = Dialogs.AskText("Pridať servery", "FQDN serverov oddelené čiarkou, medzerou alebo novým riadkom:");
+        var text = Dialogs.AskText("Add servers", "Server FQDNs separated by commas, spaces or new lines:");
         if (string.IsNullOrWhiteSpace(text)) return;
         var hosts = text.Split([',', ';', ' ', '\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries);
         AddToGroup(_selectedGroups[0], hosts);
@@ -186,7 +186,7 @@ public sealed partial class MainViewModel : ObservableObject
     private void RemoveFromGroup()
     {
         var g = _selectedGroups[0];
-        if (!Dialogs.Confirm("Odobrať zo skupiny", $"Odobrať {_selectedServers.Count} serverov zo skupiny {g.Name}?")) return;
+        if (!Dialogs.Confirm("Remove from group", $"Remove {_selectedServers.Count} servers from group {g.Name}?")) return;
         g.Remove(_selectedServers.Select(s => s.Host));
         SaveGroups();
         RefreshServers();
@@ -195,7 +195,7 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ExportGroups()
     {
-        var path = Dialogs.PickSaveFile("skupiny-serverov.json", "JSON (*.json)|*.json");
+        var path = Dialogs.PickSaveFile("server-groups.json", "JSON (*.json)|*.json");
         if (path is null) return;
         var groups = (_selectedGroups.Count > 0 ? _selectedGroups : Groups.ToList()).Select(g => g.Model);
         GroupStore.Export(path, groups);
@@ -209,7 +209,7 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (var g in GroupStore.Import(path))
         {
             if (Groups.Any(x => string.Equals(x.Name, g.Name, StringComparison.CurrentCultureIgnoreCase)))
-                g.Name += " (import)";
+                g.Name += " (imported)";
             Groups.Add(new GroupViewModel(g));
         }
         SaveGroups();
@@ -223,11 +223,11 @@ public sealed partial class MainViewModel : ObservableObject
     private bool CanRunJob() => !IsJobRunning;
 
     [RelayCommand(CanExecute = nameof(CanRunJob))]
-    private Task Scan() => RunJobAsync("Zistiť stav", async (row, ct) =>
+    private Task Scan() => RunJobAsync("Check status", async (row, ct) =>
     {
         var status = await _services.Operations.ScanAsync(row.Host, ct);
         row.ApplyStatus(status);
-        return $"{row.UpdateCount?.ToString() ?? "-"} updatov, reboot: {row.RebootText}";
+        return $"{row.UpdateCount?.ToString() ?? "-"} updates, restart pending: {row.RebootText}";
     });
 
     [RelayCommand(CanExecute = nameof(CanRunJob))]
@@ -235,21 +235,21 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var targets = Targets();
         if (targets.Count == 0) return Task.CompletedTask;
-        if (!Dialogs.Confirm("Inštalovať updaty",
-                $"Nainštalovať všetky updaty, ktoré Software Center ponúka, na {targets.Count} serveroch?\n\n" +
-                "Inštalácia sa spustí hneď, aj mimo maintenance window. Servery sa nereštartujú."))
+        if (!Dialogs.Confirm("Install updates",
+                $"Install all updates that Software Center offers on {targets.Count} servers?\n\n" +
+                "Installation starts now, also outside maintenance windows. Servers are not restarted."))
             return Task.CompletedTask;
 
-        return RunJobAsync("Inštalácia", async (row, ct) =>
+        return RunJobAsync("Install", async (row, ct) =>
         {
             var progress = new RowProgress(row);
             var r = await _services.Operations.InstallAllAsync(row.Host, progress, ct);
             row.ApplyStatus(await _services.Operations.ScanAsync(row.Host, ct));
 
             var summary = r.Requested == 0 && r.NeedReboot == 0
-                ? "Žiadne updaty na inštaláciu"
-                : $"Nainštalované {r.Installed}/{r.Requested}, čaká na reštart {r.NeedReboot}, chyby {r.Failed}, blokované {r.Blocked}";
-            if (r.TimedOut) summary += ", vypršal čas";
+                ? "No updates to install"
+                : $"Installed {r.Installed}/{r.Requested}, pending restart {r.NeedReboot}, failed {r.Failed}, blocked {r.Blocked}";
+            if (r.TimedOut) summary += ", timed out";
             row.Message = summary;
             if (r.Failed > 0 || r.Blocked > 0 || r.TimedOut) throw new RemoteOperationException(summary);
             return summary;
@@ -257,7 +257,7 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand(CanExecute = nameof(CanRunJob))]
-    private Task CheckReboot() => RunJobAsync("Kontrola reštartu", async (row, ct) =>
+    private Task CheckReboot() => RunJobAsync("Check restart", async (row, ct) =>
     {
         row.ApplyReboot(await _services.Operations.GetRebootStatusAsync(row.Host, ct));
         return row.RebootText;
@@ -268,13 +268,13 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var targets = Targets();
         if (targets.Count == 0) return Task.CompletedTask;
-        var list = string.Join("\n", targets.Take(25).Select(t => "  " + t.Host)) + (targets.Count > 25 ? $"\n  … a ďalších {targets.Count - 25}" : "");
-        var mode = Parallel ? $"paralelne (naraz {MaxParallel})" : "postupne, ďalší až keď predošlý nabehne";
-        if (!Dialogs.Confirm("Reštartovať servery", $"Reštartovať {targets.Count} serverov {mode}?\n\n{list}"))
+        var list = string.Join("\n", targets.Take(25).Select(t => "  " + t.Host)) + (targets.Count > 25 ? $"\n  … and {targets.Count - 25} more" : "");
+        var mode = Parallel ? $"in parallel ({MaxParallel} at a time)" : "one by one, the next after the previous one is back";
+        if (!Dialogs.Confirm("Restart servers", $"Restart {targets.Count} servers {mode}?\n\n{list}"))
             return Task.CompletedTask;
 
-        var comment = $"Server Update Manager: reštart po inštalácii updatov ({_services.OperatorName})";
-        return RunJobAsync("Reštart", async (row, ct) =>
+        var comment = $"Server Update Manager: restart after installing updates ({_services.OperatorName})";
+        return RunJobAsync("Restart", async (row, ct) =>
         {
             var boot = await _services.Operations.RestartAndWaitAsync(row.Host, comment, new RowProgress(row), ct);
             row.ApplyStatus(await _services.Operations.ScanAsync(row.Host, ct));
@@ -286,7 +286,7 @@ public sealed partial class MainViewModel : ObservableObject
     private Task TriggerScan() => RunJobAsync("SCCM scan", async (row, ct) =>
     {
         await _services.Operations.TriggerUpdateScanAsync(row.Host, ct);
-        return "Scan spustený, výsledok o pár minút cez Zistiť stav";
+        return "Scan started; run Check status in a few minutes";
     });
 
     private bool CanCancel() => IsJobRunning;
@@ -300,7 +300,7 @@ public sealed partial class MainViewModel : ObservableObject
         targets ??= Targets();
         if (targets.Count == 0)
         {
-            Dialogs.ShowError("Vyberte skupinu alebo servery.");
+            Dialogs.ShowError("Select a group or servers.");
             return;
         }
 
@@ -308,12 +308,12 @@ public sealed partial class MainViewModel : ObservableObject
         _jobCts = new CancellationTokenSource();
         var options = new JobOptions(Parallel ? ExecutionMode.Parallel : ExecutionMode.Sequential, MaxParallel, StopOnError);
         var op = _services.OperatorName;
-        JobSummary = $"{action}: beží na {targets.Count} serveroch";
-        _services.Log.Write(op, "-", action, $"Štart: {targets.Count} serverov, {options.Mode}, max {options.MaxParallel}");
+        JobSummary = $"{action}: running on {targets.Count} servers";
+        _services.Log.Write(op, "-", action, $"Start: {targets.Count} servers, {options.Mode}, max {options.MaxParallel}");
 
         foreach (var t in targets)
         {
-            t.JobState = "Čaká";
+            t.JobState = "Queued";
             t.Progress = 0;
             t.Message = "";
         }
@@ -338,16 +338,16 @@ public sealed partial class MainViewModel : ObservableObject
             {
                 row.JobState = outcome switch
                 {
-                    JobItemOutcome.Succeeded => "Hotovo",
-                    JobItemOutcome.Failed => "Chyba",
-                    JobItemOutcome.Skipped => "Preskočené",
-                    JobItemOutcome.Canceled => "Zrušené",
+                    JobItemOutcome.Succeeded => "Done",
+                    JobItemOutcome.Failed => "Failed",
+                    JobItemOutcome.Skipped => "Skipped",
+                    JobItemOutcome.Canceled => "Canceled",
                     _ => outcome.ToString(),
                 };
                 if (error is not null)
                 {
                     row.SetError(error.Message);
-                    _services.Log.Write(op, row.Host, action, "CHYBA: " + error.Message);
+                    _services.Log.Write(op, row.Host, action, "ERROR: " + error.Message);
                 }
                 else if (outcome != JobItemOutcome.Succeeded)
                 {
@@ -358,7 +358,7 @@ public sealed partial class MainViewModel : ObservableObject
             var ok = results.Values.Count(v => v == JobItemOutcome.Succeeded);
             var failed = results.Values.Count(v => v == JobItemOutcome.Failed);
             var skipped = results.Count - ok - failed;
-            JobSummary = $"{action}: hotovo {ok}, chyby {failed}, preskočené/zrušené {skipped} ({DateTime.Now:t})";
+            JobSummary = $"{action}: done {ok}, failed {failed}, skipped/canceled {skipped} ({DateTime.Now:t})";
             _services.Log.Write(op, "-", action, JobSummary);
         }
         finally
@@ -372,10 +372,10 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ExportCsv()
     {
-        var path = Dialogs.PickSaveFile($"servery-{DateTime.Now:yyyyMMdd-HHmm}.csv", "CSV (*.csv)|*.csv");
+        var path = Dialogs.PickSaveFile($"servers-{DateTime.Now:yyyyMMdd-HHmm}.csv", "CSV (*.csv)|*.csv");
         if (path is null) return;
         static string Q(object? v) => "\"" + (v?.ToString() ?? "").Replace("\"", "\"\"") + "\"";
-        var lines = new List<string> { "Server;Pripojenie;OS;Posledný boot;Updaty;Pending reboot;Úloha;Správa" };
+        var lines = new List<string> { "Server;WinRM;OS;Last boot;Updates;Pending restart;Job;Message" };
         lines.AddRange(Servers.Select(s => string.Join(";",
             Q(s.Host), Q(s.Connection), Q(s.OperatingSystem), Q(s.LastBoot), Q(s.UpdateCount), Q(s.RebootText), Q(s.JobState), Q(s.Message))));
         System.IO.File.WriteAllLines(path, lines, new System.Text.UTF8Encoding(true));
