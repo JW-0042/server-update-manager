@@ -33,6 +33,12 @@ WinRM: najprv HTTPS (5986), ak listener chýba alebo port neodpovedá, HTTP (598
 
 Pri prvom spustení sa .exe rozbalí do `%TEMP%\.net\ServerUpdateManager\` (CIM knižnica je natívna a z balíka sa nedá načítať priamo). Ďalšie spustenia sú rýchle.
 
+## Stiahnutie
+
+Hotový `ServerUpdateManager.exe` a `Sign-Tool.ps1` sú v [Releases](https://github.com/JW-0042/server-update-manager/releases/latest), stiahnuť sa dajú aj bez prihlásenia na GitHub. Build v release je nepodpísaný, podpíšte ho podľa časti Podpísanie.
+
+Nový release vznikne pushnutím tagu `v*` (napr. `git tag v0.1.0 && git push origin v0.1.0`).
+
 ## Build
 
 Build robí GitHub Actions (`.github/workflows/build.yml`) na `windows-latest`: testy, `dotnet publish` a artefakt `ServerUpdateManager-<commit>` s .exe, `Sign-Tool.ps1` a týmto README.

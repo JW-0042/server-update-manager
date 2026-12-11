@@ -3,12 +3,18 @@ name: build
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write   # only used by the release step, which runs on v* tags
     steps:
       - uses: actions/checkout@v7
 
@@ -34,3 +40,15 @@ jobs:
           name: ServerUpdateManager-${{ github.sha }}
           path: publish/
           retention-days: 30
+
+      # On a v* tag: publish a GitHub Release. Its assets can be downloaded without signing in.
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $notes = "Nepodpísaný build z commitu ${{ github.sha }}. Podpíšte ho cez Sign-Tool.ps1 na PC s certifikátom."
+          gh release create $tag publish/ServerUpdateManager.exe publish/Sign-Tool.ps1 publish/README.md `
+            --repo '${{ github.repository }}' --title "Server Update Manager $tag" --notes $notes
