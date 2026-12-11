@@ -1,0 +1,46 @@
+<Window x:Class="ServerUpdateManager.App.Views.AdBrowserWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="AD prehliadač – servery" Width="1100" Height="650" WindowStartupLocation="CenterOwner">
+    <DockPanel Margin="10">
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="Hľadať v (OU, prázdne = celá doména):" VerticalAlignment="Center" Margin="0,0,6,0" />
+            <TextBox Grid.Column="1" Text="{Binding SearchBase}" ToolTip="napr. OU=Servers,DC=corp,DC=example,DC=com" />
+            <Button Grid.Column="2" Content="Vyhľadať v AD" Command="{Binding SearchCommand}" IsDefault="True" Margin="6,0,0,0" />
+        </Grid>
+
+        <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <TextBlock Text="Názov:" VerticalAlignment="Center" Margin="0,0,4,0" />
+            <TextBox Text="{Binding NameFilter, UpdateSourceTrigger=PropertyChanged}" Width="160" Margin="0,0,12,0" ToolTip="časť názvu alebo maska, napr. sql*" />
+            <TextBlock Text="OS:" VerticalAlignment="Center" Margin="0,0,4,0" />
+            <TextBox Text="{Binding OsFilter, UpdateSourceTrigger=PropertyChanged}" Width="140" Margin="0,0,12,0" ToolTip="napr. 2022" />
+            <CheckBox Content="Skryť neaktívne (bez prihlásenia 90+ dní)" IsChecked="{Binding HideInactive}" VerticalAlignment="Center" />
+        </WrapPanel>
+
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <TextBlock Text="Skupina:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                <ComboBox ItemsSource="{Binding Groups}" SelectedItem="{Binding TargetGroup}" DisplayMemberPath="Label" Width="200" Margin="0,0,6,0" />
+                <Button Content="Pridať označené" Command="{Binding AddToGroupCommand}" />
+                <Button Content="Nová skupina z označených…" Command="{Binding NewGroupFromSelectionCommand}" Margin="0" />
+            </StackPanel>
+            <TextBlock Text="{Binding Status}" VerticalAlignment="Center" Foreground="#555" />
+        </DockPanel>
+
+        <DataGrid x:Name="ResultGrid" ItemsSource="{Binding Results}" SelectionMode="Extended" SelectionChanged="OnSelectionChanged">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Názov" Binding="{Binding Name}" Width="140" />
+                <DataGridTextColumn Header="DNS meno" Binding="{Binding DnsHostName}" Width="220" />
+                <DataGridTextColumn Header="OS" Binding="{Binding OperatingSystem}" Width="200" />
+                <DataGridTextColumn Header="Posledné prihlásenie" Binding="{Binding LastLogon, StringFormat=d}" Width="130" />
+                <DataGridTextColumn Header="OU" Binding="{Binding Container}" Width="*" />
+                <DataGridTextColumn Header="Popis" Binding="{Binding Description}" Width="160" />
+            </DataGrid.Columns>
+        </DataGrid>
+    </DockPanel>
+</Window>
