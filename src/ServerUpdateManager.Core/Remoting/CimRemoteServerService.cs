@@ -27,10 +27,11 @@ public sealed class CimRemoteServerService : IRemoteServerService
     {
         var settings = _settings();
         var order = TransportOrder(host, settings);
-        Exception? last = null;
-
-        foreach (var transport in order)
+        CimException? firstError = null;
+        for (var i = 0; i < order.Count; i++)
         {
+            var transport = order[i];
+            var hasNext = i < order.Count - 1;
             ct.ThrowIfCancellationRequested();
             try
             {
@@ -38,19 +39,21 @@ public sealed class CimRemoteServerService : IRemoteServerService
                 _knownTransport[host] = transport;
                 return new CimServerConnection(host, transport, session, settings);
             }
-            catch (CimException ex) when (transport == WinRmTransport.Https && order.Count > 1 && !CimErrors.IsCertificateOrAuthError(ex))
+            catch (CimException ex) when (hasNext && !CimErrors.IsCertificateOrAuthError(ex))
             {
-                // HTTPS listener missing or port closed: try HTTP.
-                last = ex;
+                // Listener missing or port closed: try the other transport.
+                firstError ??= ex;
             }
             catch (CimException ex)
             {
+                if (firstError is not null)
+                    throw new RemoteOperationException($"Unreachable over HTTPS and HTTP: {CimErrors.Describe(ex)}", ex);
                 throw new RemoteOperationException($"{transport.ToString().ToUpperInvariant()}: {CimErrors.Describe(ex)}", ex);
             }
         }
 
         throw new RemoteOperationException(
-            last is CimException cex ? $"Unreachable over HTTPS and HTTP: {CimErrors.Describe(cex)}" : "Unreachable.", last);
+            firstError is not null ? $"Unreachable over HTTPS and HTTP: {CimErrors.Describe(firstError)}" : "Unreachable.", firstError);
     }
 
     private List<WinRmTransport> TransportOrder(string host, AppSettings settings)
@@ -68,11 +71,11 @@ public sealed class CimRemoteServerService : IRemoteServerService
     private CimSession OpenSession(string host, WinRmTransport transport, AppSettings settings)
     {
         var cred = _credential();
-        var options = new WSManSessionOptions
+        using var options = new WSManSessionOptions
         {
             UseSsl = transport == WinRmTransport.Https,
             DestinationPort = transport == WinRmTransport.Https ? 5986u : 5985u,
-            Timeout = TimeSpan.FromSeconds(settings.ConnectTimeoutSeconds),
+            Timeout = TimeSpan.FromSeconds(Math.Max(1, settings.ConnectTimeoutSeconds)),
         };
         options.AddDestinationCredentials(new CimCredential(
             PasswordAuthenticationMechanism.Kerberos, cred.Domain, cred.UserName, cred.Password));
@@ -80,9 +83,16 @@ public sealed class CimRemoteServerService : IRemoteServerService
         var session = CimSession.Create(host, options);
         try
         {
-            if (!session.TestConnection(out var identity, out var error))
-                throw error ?? throw new RemoteOperationException("Connection test failed.");
-            identity?.Dispose();
+            CimInstance? identity = null;
+            try
+            {
+                if (!session.TestConnection(out identity, out var error))
+                    throw error ?? throw new RemoteOperationException("Connection test failed.");
+            }
+            finally
+            {
+                identity?.Dispose();
+            }
             return session;
         }
         catch
@@ -116,7 +126,7 @@ internal sealed class CimServerConnection : IServerConnection
 
     private CimOperationOptions Options(CancellationToken ct) => new()
     {
-        Timeout = TimeSpan.FromSeconds(_settings.OperationTimeoutSeconds),
+        Timeout = TimeSpan.FromSeconds(Math.Max(1, _settings.OperationTimeoutSeconds)),
         CancellationToken = ct,
     };
 
@@ -124,7 +134,7 @@ internal sealed class CimServerConnection : IServerConnection
         Task.Run(() =>
         {
             try { return work(); }
-            catch (CimException ex) when (ex.NativeErrorCode == NativeErrorCode.Failed && ct.IsCancellationRequested)
+            catch (CimException) when (ct.IsCancellationRequested)
             {
                 throw new OperationCanceledException(ct);
             }
@@ -134,8 +144,11 @@ internal sealed class CimServerConnection : IServerConnection
             }
         }, ct);
 
-    private List<CimInstance> Query(string ns, string wql, CancellationToken ct) =>
-        _session.QueryInstances(ns, "WQL", wql, Options(ct)).ToList();
+    private List<CimInstance> Query(string ns, string wql, CancellationToken ct)
+    {
+        using var opts = Options(ct);
+        return _session.QueryInstances(ns, "WQL", wql, opts).ToList();
+    }
 
     public Task<OperatingSystemInfo> GetOperatingSystemAsync(CancellationToken ct) => Run(() =>
     {
@@ -151,9 +164,13 @@ internal sealed class CimServerConnection : IServerConnection
         finally { list.ForEach(i => i.Dispose()); }
     }, ct);
 
-    public Task<string?> GetCcmExecStateAsync(CancellationToken ct) => Run(() =>
+    public Task<string?> GetCcmExecStateAsync(CancellationToken ct) => GetServiceStateAsync("CcmExec", ct);
+
+    public Task<string?> GetIisStateAsync(CancellationToken ct) => GetServiceStateAsync("W3SVC", ct);
+
+    private Task<string?> GetServiceStateAsync(string serviceName, CancellationToken ct) => Run(() =>
     {
-        var list = Query(Cimv2, "SELECT Name, State FROM Win32_Service WHERE Name = 'CcmExec'", ct);
+        var list = Query(Cimv2, $"SELECT Name, State FROM Win32_Service WHERE Name = '{serviceName}'", ct);
         try { return list.Count == 0 ? null : Cim.Str(list[0], "State"); }
         finally { list.ForEach(i => i.Dispose()); }
     }, ct);
@@ -186,15 +203,34 @@ internal sealed class CimServerConnection : IServerConnection
         var all = QueryUpdates(ct);
         try
         {
-            var selected = all.Where(u => wanted.Contains(Cim.Str(u, "UpdateID"))).ToArray();
-            if (selected.Length == 0) return 0u;
+            var matched = all.Where(u => wanted.Contains(Cim.Str(u, "UpdateID"))).ToArray();
+            if (matched.Length == 0) return 0u;
 
-            var args = new CimMethodParametersCollection
+            // Clone instances so they are detached from the query result before passing back over WS-Man.
+            var clones = matched.Select(u => new CimInstance(u)).ToArray();
+            try
             {
-                CimMethodParameter.Create("CCMUpdates", selected, CimType.InstanceArray, CimFlags.In),
-            };
-            using var result = _session.InvokeMethod(ClientSdk, "CCM_SoftwareUpdatesManager", "InstallUpdates", args, Options(ct));
-            return Cim.ToUInt(result.ReturnValue?.Value);
+                using var args = new CimMethodParametersCollection
+                {
+                    CimMethodParameter.Create("CCMUpdates", clones, CimType.InstanceArray, CimFlags.In),
+                };
+                using var opts = Options(ct);
+                using var result = _session.InvokeMethod(ClientSdk, "CCM_SoftwareUpdatesManager", "InstallUpdates", args, opts);
+                return Cim.ToUInt(result.ReturnValue?.Value);
+            }
+            catch (CimException ex) when (!ct.IsCancellationRequested && ShouldFallbackToLocalInvoke(ex))
+            {
+                // WS-Man often rejects embedded CCM_SoftwareUpdate instance arrays (0x80041008 / 0x80041001 / NotFound).
+                // Fall back to invoking InstallUpdates locally on the target server via Win32_Process.Create.
+                // Chunk to stay well under the Win32_Process.Create command-line length limit.
+                foreach (var batch in matched.Select(u => Cim.Str(u, "UpdateID")).Chunk(15))
+                    RunLocalPowerShell(BuildInstallUpdatesScript(batch), ct);
+                return 0u;
+            }
+            finally
+            {
+                foreach (var clone in clones) clone.Dispose();
+            }
         }
         finally { all.ForEach(i => i.Dispose()); }
     }, ct);
@@ -205,8 +241,10 @@ internal sealed class CimServerConnection : IServerConnection
         DateTime? deadline = null;
         try
         {
+            using var emptyArgs = new CimMethodParametersCollection();
+            using var opts = Options(ct);
             using var r = _session.InvokeMethod(ClientSdk, "CCM_ClientUtilities", "DetermineIfRebootPending",
-                new CimMethodParametersCollection(), Options(ct));
+                emptyArgs, opts);
             ccmPending = Cim.ToBool(r.OutParameters["RebootPending"]?.Value);
             ccmHard = Cim.ToBool(r.OutParameters["IsHardRebootPending"]?.Value);
             deadline = Cim.ToDate(r.OutParameters["RebootDeadline"]?.Value);
@@ -224,24 +262,26 @@ internal sealed class CimServerConnection : IServerConnection
 
     private bool RegistryKeyExists(string key, CancellationToken ct)
     {
-        var args = new CimMethodParametersCollection
+        using var args = new CimMethodParametersCollection
         {
             CimMethodParameter.Create("hDefKey", HKLM, CimType.UInt32, CimFlags.In),
             CimMethodParameter.Create("sSubKeyName", key, CimType.String, CimFlags.In),
         };
-        using var r = _session.InvokeMethod(Cimv2, "StdRegProv", "EnumKey", args, Options(ct));
+        using var opts = Options(ct);
+        using var r = _session.InvokeMethod(Cimv2, "StdRegProv", "EnumKey", args, opts);
         return Cim.ToUInt(r.ReturnValue?.Value) == 0;
     }
 
     private bool RegistryMultiStringHasValue(string key, string value, CancellationToken ct)
     {
-        var args = new CimMethodParametersCollection
+        using var args = new CimMethodParametersCollection
         {
             CimMethodParameter.Create("hDefKey", HKLM, CimType.UInt32, CimFlags.In),
             CimMethodParameter.Create("sSubKeyName", key, CimType.String, CimFlags.In),
             CimMethodParameter.Create("sValueName", value, CimType.String, CimFlags.In),
         };
-        using var r = _session.InvokeMethod(Cimv2, "StdRegProv", "GetMultiStringValue", args, Options(ct));
+        using var opts = Options(ct);
+        using var r = _session.InvokeMethod(Cimv2, "StdRegProv", "GetMultiStringValue", args, opts);
         return Cim.ToUInt(r.ReturnValue?.Value) == 0
                && r.OutParameters["sValue"]?.Value is string[] values
                && values.Any(v => !string.IsNullOrWhiteSpace(v));
@@ -252,7 +292,7 @@ internal sealed class CimServerConnection : IServerConnection
         var list = Query(Cimv2, "SELECT * FROM Win32_OperatingSystem", ct);
         try
         {
-            var args = new CimMethodParametersCollection
+            using var args = new CimMethodParametersCollection
             {
                 CimMethodParameter.Create("Timeout", 0u, CimType.UInt32, CimFlags.In),
                 CimMethodParameter.Create("Comment", comment, CimType.String, CimFlags.In),
@@ -261,9 +301,10 @@ internal sealed class CimServerConnection : IServerConnection
                 // 2 = reboot, 4 = forced
                 CimMethodParameter.Create("Flags", 6, CimType.SInt32, CimFlags.In),
             };
+            using var opts = Options(ct);
             try
             {
-                using var r = _session.InvokeMethod(Cimv2, list.First(), "Win32ShutdownTracker", args, Options(ct));
+                using var r = _session.InvokeMethod(Cimv2, list.First(), "Win32ShutdownTracker", args, opts);
                 var rv = Cim.ToUInt(r.ReturnValue?.Value);
                 if (rv != 0)
                     throw new RemoteOperationException($"Win32ShutdownTracker returned {rv} (0x{rv:X}).");
@@ -279,13 +320,79 @@ internal sealed class CimServerConnection : IServerConnection
 
     public Task TriggerScheduleAsync(string scheduleId, CancellationToken ct) => Run(() =>
     {
-        var args = new CimMethodParametersCollection
+        try
         {
-            CimMethodParameter.Create("sScheduleID", scheduleId, CimType.String, CimFlags.In),
-        };
-        using var r = _session.InvokeMethod(Ccm, "SMS_Client", "TriggerSchedule", args, Options(ct));
-        return true;
+            using var args = new CimMethodParametersCollection
+            {
+                CimMethodParameter.Create("sScheduleID", scheduleId, CimType.String, CimFlags.In),
+            };
+            using var opts = Options(ct);
+            using var r = _session.InvokeMethod(Ccm, "SMS_Client", "TriggerSchedule", args, opts);
+            if (r.ReturnValue?.Value is not null)
+            {
+                var rv = Cim.ToUInt(r.ReturnValue.Value);
+                if (rv != 0)
+                    throw new RemoteOperationException($"TriggerSchedule({scheduleId}) returned 0x{rv:X8}.");
+            }
+            return true;
+        }
+        catch (CimException ex) when (!ct.IsCancellationRequested && ShouldFallbackToLocalInvoke(ex))
+        {
+            // Fall back to invoking TriggerSchedule locally on the target server via Win32_Process.Create.
+            RunLocalPowerShell(BuildTriggerScheduleScript(scheduleId), ct);
+            return true;
+        }
     }, ct);
+
+    private static bool ShouldFallbackToLocalInvoke(CimException ex) =>
+        ex.NativeErrorCode is not (NativeErrorCode.AccessDenied or NativeErrorCode.InvalidNamespace or NativeErrorCode.InvalidClass);
+
+    private void RunLocalPowerShell(string script, CancellationToken ct)
+    {
+        var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+        var cmd = $"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand {encoded}";
+
+        uint pid;
+        using (var args = new CimMethodParametersCollection
+        {
+            CimMethodParameter.Create("CommandLine", cmd, CimType.String, CimFlags.In),
+        })
+        using (var opts = Options(ct))
+        using (var r = _session.InvokeMethod(Cimv2, "Win32_Process", "Create", args, opts))
+        {
+            var rv = Cim.ToUInt(r.ReturnValue?.Value);
+            if (rv != 0)
+                throw new RemoteOperationException($"Win32_Process.Create failed with code {rv}.");
+            pid = Cim.ToUInt(r.OutParameters["ProcessId"]?.Value);
+        }
+
+        if (pid == 0) return;
+
+        // Wait briefly for the short-lived local PowerShell invocation to complete.
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (ct.WaitHandle.WaitOne(500)) ct.ThrowIfCancellationRequested();
+            var running = Query(Cimv2, $"SELECT ProcessId FROM Win32_Process WHERE ProcessId = {pid}", ct);
+            var alive = running.Count > 0;
+            running.ForEach(i => i.Dispose());
+            if (!alive) break;
+        }
+    }
+
+    internal static string BuildInstallUpdatesScript(IEnumerable<string> updateIds)
+    {
+        var quoted = string.Join(",", updateIds.Select(id => "'" + id.Replace("'", "''") + "'"));
+        return $"$ids = @({quoted}); " +
+               "$u = @(Get-CimInstance -Namespace 'root\\ccm\\ClientSDK' -ClassName 'CCM_SoftwareUpdate' -Filter 'ComplianceState = 0' | Where-Object { $ids -contains $_.UpdateID }); " +
+               "if ($u.Count -gt 0) { Invoke-CimMethod -Namespace 'root\\ccm\\ClientSDK' -ClassName 'CCM_SoftwareUpdatesManager' -MethodName 'InstallUpdates' -Arguments @{ CCMUpdates = [CimInstance[]]$u } | Out-Null }";
+    }
+
+    internal static string BuildTriggerScheduleScript(string scheduleId)
+    {
+        var quoted = "'" + scheduleId.Replace("'", "''") + "'";
+        return $"Invoke-CimMethod -Namespace 'root\\ccm' -ClassName 'SMS_Client' -MethodName 'TriggerSchedule' -Arguments @{{ sScheduleID = {quoted} }} | Out-Null";
+    }
 
     public void Dispose() => _session.Dispose();
 }
@@ -334,12 +441,23 @@ internal static class CimErrors
         return unchecked((uint)ex.HResult);
     }
 
-    public static bool IsCertificateOrAuthError(CimException ex) =>
-        ex.NativeErrorCode == NativeErrorCode.AccessDenied || CertOrAuthCodes.Contains(ErrorCode(ex));
+    internal static bool IsCertificateOrAuthCode(uint code)
+    {
+        if (CertOrAuthCodes.Contains(code)) return true;
+        return (code & 0xFFFF0000u) == 0x80070000u && CertOrAuthCodes.Contains(code & 0xFFFFu);
+    }
 
-    public static bool IsConnectionLost(CimException ex) =>
-        ex.NativeErrorCode is NativeErrorCode.Failed or NativeErrorCode.ServerIsShuttingDown
-        || ErrorCode(ex) is 12030 or 12152 or 0x80338126;
+    public static bool IsCertificateOrAuthError(CimException ex) =>
+        ex.NativeErrorCode == NativeErrorCode.AccessDenied || IsCertificateOrAuthCode(ErrorCode(ex));
+
+    public static bool IsConnectionLost(CimException ex)
+    {
+        if (ex.NativeErrorCode is NativeErrorCode.Failed or NativeErrorCode.ServerIsShuttingDown)
+            return true;
+        var code = ErrorCode(ex);
+        var win32 = (code & 0xFFFF0000u) == 0x80070000u ? code & 0xFFFFu : code;
+        return win32 is 12030 or 12152 || code == 0x80338126;
+    }
 
     public static string Describe(CimException ex)
     {

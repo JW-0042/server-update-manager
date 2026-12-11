@@ -3,6 +3,7 @@ using ServerUpdateManager.Core.Directory;
 using ServerUpdateManager.Core.Jobs;
 using ServerUpdateManager.Core.Models;
 using ServerUpdateManager.Core.Remoting;
+using ServerUpdateManager.Core.Storage;
 using static ServerUpdateManager.Core.Models.UpdateEvaluationState;
 
 namespace ServerUpdateManager.Tests;
@@ -204,6 +205,134 @@ public class ServerOperationsTests
         Assert.Empty(status.Updates);
     }
 
+    [Fact]
+    public async Task Install_retries_error_update_with_grace_poll()
+    {
+        var s = new FakeServer();
+        s.UpdateSnapshots.Enqueue([FakeServer.Update("KB1", Error)]);
+        s.UpdateSnapshots.Enqueue([FakeServer.Update("KB1", Error)]);       // 1st poll: client has not picked it up yet
+        s.UpdateSnapshots.Enqueue([FakeServer.Update("KB1", Installing)]);  // 2nd poll: now running
+        s.UpdateSnapshots.Enqueue([]);                                       // 3rd poll: installed
+
+        var result = await Ops(s).InstallAllAsync(s.Host, null, CancellationToken.None);
+
+        Assert.Equal(1, result.Installed);
+        Assert.Equal(0, result.Failed);
+        Assert.False(result.TimedOut);
+    }
+
+    [Fact]
+    public async Task Install_reconnects_after_transient_poll_error()
+    {
+        var s = new FakeServer();
+        s.UpdateSnapshots.Enqueue([FakeServer.Update("KB1", Available)]);
+        s.UpdateSnapshots.Enqueue([]);
+
+        var ops = Ops(s);
+        // Trigger a transient failure on the first poll after initial check
+        s.InstallReturnValue = 0;
+        var initialGet = true;
+        var wrapper = new TransientPollServer(s, () =>
+        {
+            if (initialGet) { initialGet = false; return false; }
+            return true;
+        });
+
+        var result = await new ServerOperations(wrapper, () => new AppSettings { InstallPollSeconds = 1, InstallTimeoutMinutes = 5 }, new InstantTimeProvider())
+            .InstallAllAsync(s.Host, null, CancellationToken.None);
+
+        Assert.Equal(1, result.Installed);
+        Assert.Equal(2, s.ConnectCount);
+    }
+
+    [Fact]
+    public async Task GetRebootStatus_returns_transport_and_status()
+    {
+        var s = new FakeServer { Reboot = new RebootStatus(true, false, null, false, false, false) };
+
+        var res = await Ops(s).GetRebootStatusAsync(s.Host, CancellationToken.None);
+
+        Assert.Equal(WinRmTransport.Https, res.Transport);
+        Assert.True(res.Reboot.IsPending);
+    }
+
+    [Fact]
+    public async Task Scan_skips_iis_check_when_disabled()
+    {
+        var s = new FakeServer { IisState = "Running" };
+
+        var status = await Ops(s).ScanAsync(s.Host, CancellationToken.None);
+
+        Assert.False(s.IisQueried);
+        Assert.Null(status.IisInstalled);
+    }
+
+    [Fact]
+    public async Task Scan_detects_iis_when_enabled()
+    {
+        var s = new FakeServer { IisState = "Running" };
+        var ops = new ServerOperations(s, () => new AppSettings { DetectIis = true }, new InstantTimeProvider());
+
+        var status = await ops.ScanAsync(s.Host, CancellationToken.None);
+
+        Assert.True(s.IisQueried);
+        Assert.True(status.IisInstalled);
+        Assert.Equal("Running", status.IisServiceState);
+    }
+
+    [Fact]
+    public async Task TriggerScan_and_Install_fail_clearly_when_ccm_stopped()
+    {
+        var s = new FakeServer { CcmExecState = "Stopped" };
+
+        var ex1 = await Assert.ThrowsAsync<RemoteOperationException>(() => Ops(s).TriggerUpdateScanAsync(s.Host, CancellationToken.None));
+        var ex2 = await Assert.ThrowsAsync<RemoteOperationException>(() => Ops(s).InstallAllAsync(s.Host, null, CancellationToken.None));
+
+        Assert.Contains("Stopped", ex1.Message);
+        Assert.Contains("Stopped", ex2.Message);
+    }
+
+    [Fact]
+    public void Local_fallback_scripts_escape_quotes_safely()
+    {
+        var installScript = CimServerConnection.BuildInstallUpdatesScript(["id'1", "id2"]);
+        Assert.Contains("'id''1','id2'", installScript);
+        Assert.Contains("CCM_SoftwareUpdatesManager", installScript);
+
+        var scanScript = CimServerConnection.BuildTriggerScheduleScript("{00000000-0000-0000-0000-000000000113}");
+        Assert.Contains("SMS_Client", scanScript);
+        Assert.Contains("{00000000-0000-0000-0000-000000000113}", scanScript);
+    }
+
+    private sealed class TransientPollServer(FakeServer inner, Func<bool> shouldFailOnce) : IRemoteServerService, IServerConnection
+    {
+        private bool _failed;
+        public string Host => inner.Host;
+        public WinRmTransport Transport => inner.Transport;
+        public async Task<IServerConnection> ConnectAsync(string host, CancellationToken ct)
+        {
+            await inner.ConnectAsync(host, ct);
+            return this;
+        }
+        public Task<OperatingSystemInfo> GetOperatingSystemAsync(CancellationToken ct) => inner.GetOperatingSystemAsync(ct);
+        public Task<string?> GetCcmExecStateAsync(CancellationToken ct) => inner.GetCcmExecStateAsync(ct);
+        public Task<string?> GetIisStateAsync(CancellationToken ct) => inner.GetIisStateAsync(ct);
+        public Task<IReadOnlyList<SoftwareUpdateInfo>> GetUpdatesAsync(CancellationToken ct)
+        {
+            if (!_failed && shouldFailOnce())
+            {
+                _failed = true;
+                throw new RemoteOperationException("transient drop");
+            }
+            return inner.GetUpdatesAsync(ct);
+        }
+        public Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct) => inner.InstallUpdatesAsync(updateIds, ct);
+        public Task<RebootStatus> GetRebootStatusAsync(CancellationToken ct) => inner.GetRebootStatusAsync(ct);
+        public Task RestartAsync(string comment, CancellationToken ct) => inner.RestartAsync(comment, ct);
+        public Task TriggerScheduleAsync(string scheduleId, CancellationToken ct) => inner.TriggerScheduleAsync(scheduleId, ct);
+        public void Dispose() => inner.Dispose();
+    }
+
     private sealed class SyncProgress<T>(Action<T> report) : IProgress<T>
     {
         public void Report(T value) => report(value);
@@ -236,6 +365,74 @@ public class ModelTests
         Assert.Equal("OU=Servers,DC=corp,DC=test", c.Container);
         Assert.Equal("SRV01", c.HostName);
     }
+
+    [Fact]
+    public void Ad_container_handles_escaped_comma_in_cn()
+    {
+        var c = new AdComputer("Web, 01", "", "Windows Server 2022", "", @"CN=Web\, 01,OU=Servers,DC=corp,DC=test", null, "");
+        Assert.Equal("OU=Servers,DC=corp,DC=test", c.Container);
+    }
+
+    [Fact]
+    public void Verifying_state_display_text_is_english()
+    {
+        Assert.Equal("Verifying", Verifying.ToDisplayText());
+    }
+}
+
+public class CimErrorsTests
+{
+    [Theory]
+    [InlineData(12045u, true)]
+    [InlineData(0x80072F0Du, true)]  // HRESULT for 12045 (ERROR_WINHTTP_SECURE_INVALID_CA)
+    [InlineData(1326u, true)]
+    [InlineData(0x8007052Eu, true)]  // HRESULT for 1326 (ERROR_LOGON_FAILURE)
+    [InlineData(0x80070005u, true)]  // E_ACCESSDENIED
+    [InlineData(12029u, false)]      // ERROR_WINHTTP_CANNOT_CONNECT (should allow fallback)
+    public void Cert_and_auth_codes_match_both_win32_and_hresult(uint code, bool expected)
+    {
+        Assert.Equal(expected, CimErrors.IsCertificateOrAuthCode(code));
+    }
+}
+
+public class GroupStoreTests
+{
+    [Fact]
+    public void Import_throws_on_invalid_json_without_creating_broken_file()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sum-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var file = Path.Combine(dir, "bad.json");
+            File.WriteAllText(file, "{ not valid json");
+
+            Assert.Throws<InvalidDataException>(() => GroupStore.Import(file));
+            Assert.False(File.Exists(file + ".broken"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Import_sanitizes_null_fields_and_assigns_new_ids()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sum-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var file = Path.Combine(dir, "groups.json");
+            var oldId = Guid.NewGuid();
+            File.WriteAllText(file, $"[{{\"Id\":\"{oldId}\",\"Name\":null,\"Servers\":null}}, null]");
+
+            var groups = GroupStore.Import(file);
+
+            var g = Assert.Single(groups);
+            Assert.NotEqual(oldId, g.Id);
+            Assert.NotNull(g.Name);
+            Assert.NotNull(g.Servers);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }
 
 public class LdapFilterTests
@@ -258,5 +455,22 @@ public class LdapFilterTests
     public void User_wildcard_is_kept()
     {
         Assert.EndsWith("(name=web*))", AdServerDirectory.BuildFilter("web*"));
+    }
+
+    [Fact]
+    public void Workstation_filter_matches_windows_10_and_11()
+    {
+        var f = AdServerDirectory.BuildFilter(null, AdDeviceType.Workstations);
+        Assert.Contains("(operatingSystem=*Windows 10*)", f);
+        Assert.Contains("(operatingSystem=*Windows 11*)", f);
+        Assert.DoesNotContain("*Server*", f);
+    }
+
+    [Fact]
+    public void All_devices_filter_has_no_os_restriction()
+    {
+        var f = AdServerDirectory.BuildFilter(null, AdDeviceType.All);
+        Assert.Contains("(objectCategory=computer)", f);
+        Assert.DoesNotContain("operatingSystem=", f);
     }
 }

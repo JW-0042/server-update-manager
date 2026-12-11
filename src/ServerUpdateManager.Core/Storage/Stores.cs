@@ -43,10 +43,19 @@ public static class JsonFile
 
     public static void Save<T>(string path, T value)
     {
-        System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(value, Options), Encoding.UTF8);
-        File.Move(tmp, path, overwrite: true);
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+        var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(value, Options), Encoding.UTF8);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { /* best-effort cleanup */ }
+            throw;
+        }
     }
 }
 
@@ -65,9 +74,30 @@ public sealed class GroupStore
     /// <summary>Imported groups get new ids, so importing twice never overwrites anything.</summary>
     public static List<ServerGroup> Import(string path)
     {
-        var groups = JsonFile.Load(path, () => new List<ServerGroup>());
-        foreach (var g in groups) g.Id = Guid.NewGuid();
-        return groups;
+        List<ServerGroup>? groups;
+        try
+        {
+            groups = JsonSerializer.Deserialize<List<ServerGroup>>(File.ReadAllText(path));
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"Invalid groups file: {ex.Message}", ex);
+        }
+
+        if (groups is null)
+            throw new InvalidDataException("Invalid groups file: empty content.");
+
+        var result = new List<ServerGroup>(groups.Count);
+        foreach (var g in groups)
+        {
+            if (g is null) continue;
+            g.Id = Guid.NewGuid();
+            g.Name ??= "";
+            g.Description ??= "";
+            g.Servers = g.Servers?.Where(s => !string.IsNullOrWhiteSpace(s)).ToList() ?? new List<string>();
+            result.Add(g);
+        }
+        return result;
     }
 }
 

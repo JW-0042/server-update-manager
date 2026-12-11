@@ -6,7 +6,7 @@ using ServerUpdateManager.Core.Storage;
 namespace ServerUpdateManager.App;
 
 /// <summary>The few shared services of the app, created once at start.</summary>
-public sealed class AppServices
+public sealed class AppServices : IDisposable
 {
     private AdminCredential? _credential;
 
@@ -42,4 +42,6 @@ public sealed class AppServices
     }
 
     public void SaveSettings() => SettingsStore.Save(Settings);
+
+    public void Dispose() => _credential?.Dispose();
 }

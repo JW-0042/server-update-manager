@@ -6,13 +6,16 @@ using ServerUpdateManager.Core.Storage;
 
 namespace ServerUpdateManager.App.ViewModels;
 
-/// <summary>Search AD for servers and add them to the tool's groups.</summary>
+public sealed record AdDeviceTypeOption(AdDeviceType Value, string Label);
+
+/// <summary>Search AD for devices and add them to the tool's groups.</summary>
 public sealed partial class AdBrowserViewModel : ObservableObject
 {
     private readonly AppServices _services;
     private readonly MainViewModel _main;
     private List<AdComputer> _all = [];
     private List<AdComputer> _selected = [];
+    private CancellationTokenSource? _searchCts;
 
     public AdBrowserViewModel(AppServices services, MainViewModel main)
     {
@@ -20,21 +23,31 @@ public sealed partial class AdBrowserViewModel : ObservableObject
         _main = main;
         _searchBase = services.Settings.SearchBase;
         _hideInactive = true;
+        _selectedDeviceType = DeviceTypes.FirstOrDefault(d => d.Value == services.Settings.AdDeviceType) ?? DeviceTypes[0];
         TargetGroup = main.Groups.FirstOrDefault();
 
         // Show the last result at once; a new search refreshes it.
         _all = JsonFile.Load(services.Paths.AdCacheFile, () => new List<AdComputer>());
         ApplyFilter();
-        if (_all.Count > 0) Status = $"From cache: {_all.Count} servers. Search reloads them from AD.";
+        if (_all.Count > 0) Status = $"From cache: {_all.Count} devices. Search reloads them from AD.";
     }
+
+    public IReadOnlyList<AdDeviceTypeOption> DeviceTypes { get; } =
+    [
+        new(AdDeviceType.Servers, "Servers"),
+        new(AdDeviceType.Workstations, "Windows 10 / 11"),
+        new(AdDeviceType.All, "All devices"),
+    ];
 
     public ObservableCollection<GroupViewModel> Groups => _main.Groups;
     public ObservableCollection<AdComputer> Results { get; } = new();
+    public string HideInactiveLabel => $"Hide inactive (no logon for {_services.Settings.HideInactiveDays}+ days)";
 
     [ObservableProperty] private string _searchBase;
     [ObservableProperty] private string _nameFilter = "";
     [ObservableProperty] private string _osFilter = "";
     [ObservableProperty] private bool _hideInactive;
+    [ObservableProperty] private AdDeviceTypeOption _selectedDeviceType;
     [ObservableProperty] private string _status = "";
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SearchCommand))]
@@ -46,6 +59,13 @@ public sealed partial class AdBrowserViewModel : ObservableObject
     partial void OnOsFilterChanged(string value) => ApplyFilter();
     partial void OnHideInactiveChanged(bool value) => ApplyFilter();
     partial void OnNameFilterChanged(string value) => ApplyFilter();
+    partial void OnSelectedDeviceTypeChanged(AdDeviceTypeOption value)
+    {
+        if (value is null) return;
+        _services.Settings.AdDeviceType = value.Value;
+        _services.SaveSettings();
+        ApplyFilter();
+    }
 
     public void SetSelected(IEnumerable<AdComputer> items)
     {
@@ -54,6 +74,8 @@ public sealed partial class AdBrowserViewModel : ObservableObject
         NewGroupFromSelectionCommand.NotifyCanExecuteChanged();
     }
 
+    public void CancelSearch() => _searchCts?.Cancel();
+
     private bool CanSearch() => !IsSearching;
 
     [RelayCommand(CanExecute = nameof(CanSearch))]
@@ -61,14 +83,21 @@ public sealed partial class AdBrowserViewModel : ObservableObject
     {
         IsSearching = true;
         Status = "Searching AD…";
+        using var cts = new CancellationTokenSource();
+        _searchCts = cts;
         try
         {
             // The name filter is applied locally, so one AD query serves every later filter.
-            _all = (await _services.Directory.FindServersAsync(SearchBase, null, CancellationToken.None)).ToList();
+            _all = (await _services.Directory.FindServersAsync(SearchBase, null, SelectedDeviceType.Value, cts.Token)).ToList();
             JsonFile.Save(_services.Paths.AdCacheFile, _all);
             _services.Settings.SearchBase = SearchBase.Trim();
+            _services.Settings.AdDeviceType = SelectedDeviceType.Value;
             _services.SaveSettings();
             ApplyFilter();
+        }
+        catch (OperationCanceledException)
+        {
+            Status = "Search canceled.";
         }
         catch (Exception ex)
         {
@@ -76,6 +105,7 @@ public sealed partial class AdBrowserViewModel : ObservableObject
         }
         finally
         {
+            if (ReferenceEquals(_searchCts, cts)) _searchCts = null;
             IsSearching = false;
         }
     }
@@ -83,14 +113,24 @@ public sealed partial class AdBrowserViewModel : ObservableObject
     private void ApplyFilter()
     {
         var cutoff = DateTime.Now.AddDays(-_services.Settings.HideInactiveDays);
+        var deviceType = SelectedDeviceType.Value;
         var items = _all.Where(c =>
-            (string.IsNullOrWhiteSpace(NameFilter) || Matches(c.Name, NameFilter) || Matches(c.DnsHostName, NameFilter))
+            MatchesDeviceType(c, deviceType)
+            && (string.IsNullOrWhiteSpace(NameFilter) || Matches(c.Name, NameFilter) || Matches(c.DnsHostName, NameFilter))
             && (string.IsNullOrWhiteSpace(OsFilter) || c.OperatingSystem.Contains(OsFilter.Trim(), StringComparison.OrdinalIgnoreCase))
             && (!HideInactive || c.LastLogon is null || c.LastLogon >= cutoff));
         Results.Clear();
         foreach (var c in items) Results.Add(c);
-        Status = $"Showing {Results.Count} of {_all.Count} servers";
+        Status = $"Showing {Results.Count} of {_all.Count} devices";
     }
+
+    private static bool MatchesDeviceType(AdComputer c, AdDeviceType type) => type switch
+    {
+        AdDeviceType.Servers => c.OperatingSystem.Contains("Server", StringComparison.OrdinalIgnoreCase),
+        AdDeviceType.Workstations => c.OperatingSystem.Contains("Windows 10", StringComparison.OrdinalIgnoreCase)
+            || c.OperatingSystem.Contains("Windows 11", StringComparison.OrdinalIgnoreCase),
+        _ => true,
+    };
 
     /// <summary>Substring match, or a wildcard pattern when the text contains '*'.</summary>
     private static bool Matches(string value, string filter)

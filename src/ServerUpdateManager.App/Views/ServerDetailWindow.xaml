@@ -8,6 +8,7 @@
             <TextBlock>
                 <Run Text="OS: " /><Run Text="{Binding OperatingSystem, Mode=OneWay}" />
                 <Run Text="   WinRM: " /><Run Text="{Binding Connection, Mode=OneWay}" />
+                <Run Text="   IIS: " /><Run Text="{Binding IisText, Mode=OneWay}" />
                 <Run Text="   Last boot: " /><Run Text="{Binding LastBoot, Mode=OneWay, StringFormat=g}" />
                 <Run Text="   Checked: " /><Run Text="{Binding LastScan, Mode=OneWay, StringFormat=g}" />
             </TextBlock>

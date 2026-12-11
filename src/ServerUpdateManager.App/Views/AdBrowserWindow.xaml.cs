@@ -11,6 +11,7 @@ public partial class AdBrowserWindow : Window
     {
         InitializeComponent();
         Title = AppInfo.Title("AD browser");
+        Closed += (_, _) => (DataContext as AdBrowserViewModel)?.CancelSearch();
     }
 
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e) =>

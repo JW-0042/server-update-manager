@@ -9,8 +9,8 @@ public interface IServerDirectory
     /// <summary>Binds to the domain with the credential; throws when the sign-in fails.</summary>
     Task ValidateCredentialAsync(CancellationToken ct);
 
-    /// <summary>Enabled computer accounts whose operatingSystem contains "Server".</summary>
-    Task<IReadOnlyList<AdComputer>> FindServersAsync(string? searchBase, string? nameFilter, CancellationToken ct);
+    /// <summary>Enabled computer accounts matching the selected device type.</summary>
+    Task<IReadOnlyList<AdComputer>> FindServersAsync(string? searchBase, string? nameFilter, AdDeviceType deviceType, CancellationToken ct);
 }
 
 /// <summary>
@@ -21,6 +21,12 @@ public sealed class AdServerDirectory : IServerDirectory
 {
     private const string ServerFilter =
         "(&(objectCategory=computer)(operatingSystem=*Server*)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))";
+
+    private const string WorkstationFilter =
+        "(&(objectCategory=computer)(|(operatingSystem=*Windows 10*)(operatingSystem=*Windows 11*))(!(userAccountControl:1.2.840.113556.1.4.803:=2)))";
+
+    private const string AllDevicesFilter =
+        "(&(objectCategory=computer)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))";
 
     private static readonly string[] Properties =
         ["name", "dNSHostName", "operatingSystem", "operatingSystemVersion", "distinguishedName", "lastLogonTimestamp", "description"];
@@ -50,7 +56,7 @@ public sealed class AdServerDirectory : IServerDirectory
         }
     }, ct);
 
-    public Task<IReadOnlyList<AdComputer>> FindServersAsync(string? searchBase, string? nameFilter, CancellationToken ct) =>
+    public Task<IReadOnlyList<AdComputer>> FindServersAsync(string? searchBase, string? nameFilter, AdDeviceType deviceType, CancellationToken ct) =>
         Task.Run<IReadOnlyList<AdComputer>>(() =>
         {
             using var rootDse = Entry("RootDSE");
@@ -59,7 +65,7 @@ public sealed class AdServerDirectory : IServerDirectory
                 : searchBase.Trim();
 
             using var root = Entry(baseDn);
-            using var searcher = new DirectorySearcher(root, BuildFilter(nameFilter), Properties, SearchScope.Subtree)
+            using var searcher = new DirectorySearcher(root, BuildFilter(nameFilter, deviceType), Properties, SearchScope.Subtree)
             {
                 PageSize = 500,
                 ClientTimeout = TimeSpan.FromMinutes(2),
@@ -83,12 +89,18 @@ public sealed class AdServerDirectory : IServerDirectory
             return result.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }, ct);
 
-    internal static string BuildFilter(string? nameFilter)
+    internal static string BuildFilter(string? nameFilter, AdDeviceType deviceType = AdDeviceType.Servers)
     {
-        if (string.IsNullOrWhiteSpace(nameFilter)) return ServerFilter;
+        var baseFilter = deviceType switch
+        {
+            AdDeviceType.Workstations => WorkstationFilter,
+            AdDeviceType.All => AllDevicesFilter,
+            _ => ServerFilter,
+        };
+        if (string.IsNullOrWhiteSpace(nameFilter)) return baseFilter;
         var term = EscapeLdap(nameFilter.Trim()).Replace("\\2a", "*");
         if (!term.Contains('*')) term = $"*{term}*";
-        return $"(&{ServerFilter}(name={term}))";
+        return $"(&{baseFilter}(name={term}))";
     }
 
     /// <summary>RFC 4515 escaping of a filter value.</summary>

@@ -75,7 +75,7 @@ public static class UpdateEvaluationStateExtensions
         UpdateEvaluationState.PendingSoftReboot => "Pending restart",
         UpdateEvaluationState.PendingHardReboot => "Pending restart (hard)",
         UpdateEvaluationState.WaitReboot => "Pending restart",
-        UpdateEvaluationState.Verifying => "Overuje sa",
+        UpdateEvaluationState.Verifying => "Verifying",
         UpdateEvaluationState.InstallComplete => "Installed",
         UpdateEvaluationState.Error => "Error",
         UpdateEvaluationState.WaitServiceWindow => "Waiting for maintenance window",
@@ -137,13 +137,23 @@ public sealed record RebootStatus(
 
 public sealed record OperatingSystemInfo(string Caption, string Version, DateTime LastBootUpTime);
 
+/// <summary>Device filter for Active Directory search.</summary>
+public enum AdDeviceType
+{
+    Servers,
+    Workstations,
+    All,
+}
+
 /// <summary>Result of a status scan of one server.</summary>
 public sealed record ServerStatus(
     WinRmTransport Transport,
     OperatingSystemInfo OperatingSystem,
     bool ConfigMgrClientPresent,
     IReadOnlyList<SoftwareUpdateInfo> Updates,
-    RebootStatus Reboot);
+    RebootStatus Reboot,
+    bool? IisInstalled = null,
+    string? IisServiceState = null);
 
 /// <summary>A computer account found in Active Directory.</summary>
 public sealed record AdComputer(
@@ -160,8 +170,12 @@ public sealed record AdComputer(
     {
         get
         {
-            var i = DistinguishedName.IndexOf(",", StringComparison.Ordinal);
-            return i < 0 ? DistinguishedName : DistinguishedName[(i + 1)..];
+            for (var i = 0; i < DistinguishedName.Length; i++)
+            {
+                if (DistinguishedName[i] == '\\') { i++; continue; }
+                if (DistinguishedName[i] == ',') return DistinguishedName[(i + 1)..];
+            }
+            return DistinguishedName;
         }
     }
 

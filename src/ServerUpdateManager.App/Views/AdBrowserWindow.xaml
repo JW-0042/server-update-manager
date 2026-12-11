@@ -14,11 +14,13 @@
         </Grid>
 
         <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <TextBlock Text="Type:" VerticalAlignment="Center" Margin="0,0,4,0" />
+            <ComboBox ItemsSource="{Binding DeviceTypes}" SelectedItem="{Binding SelectedDeviceType}" DisplayMemberPath="Label" Width="135" Margin="0,0,12,0" />
             <TextBlock Text="Name:" VerticalAlignment="Center" Margin="0,0,4,0" />
             <TextBox Text="{Binding NameFilter, UpdateSourceTrigger=PropertyChanged}" Width="160" Margin="0,0,12,0" ToolTip="part of the name or a mask, e.g. sql*" />
             <TextBlock Text="OS:" VerticalAlignment="Center" Margin="0,0,4,0" />
             <TextBox Text="{Binding OsFilter, UpdateSourceTrigger=PropertyChanged}" Width="140" Margin="0,0,12,0" ToolTip="e.g. 2022" />
-            <CheckBox Content="Hide inactive (no logon for 90+ days)" IsChecked="{Binding HideInactive}" VerticalAlignment="Center" />
+            <CheckBox Content="{Binding HideInactiveLabel}" IsChecked="{Binding HideInactive}" VerticalAlignment="Center" />
         </WrapPanel>
 
         <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">

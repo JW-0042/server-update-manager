@@ -25,13 +25,21 @@ public sealed partial class ServerRowViewModel : ObservableObject
     [ObservableProperty] private int? _updateCount;
     [ObservableProperty] private string _rebootText = "";
     [ObservableProperty] private bool _rebootPending;
+    [ObservableProperty] private string _iisText = "";
     [ObservableProperty] private string _jobState = "";
     [ObservableProperty] private string _message = "";
     [ObservableProperty] private int _progress;
-    [ObservableProperty] private bool _isBusy;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsIndeterminate))]
+    private bool _hasProgress;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsIndeterminate))]
+    private bool _isBusy;
     [ObservableProperty] private ServerHealth _health;
     [ObservableProperty] private IReadOnlyList<SoftwareUpdateInfo> _updates = [];
     [ObservableProperty] private RebootStatus? _reboot;
+
+    public bool IsIndeterminate => IsBusy && !HasProgress;
 
     public void ApplyStatus(ServerStatus s)
     {
@@ -41,13 +49,21 @@ public sealed partial class ServerRowViewModel : ObservableObject
         LastScan = DateTime.Now;
         Updates = s.Updates;
         UpdateCount = s.ConfigMgrClientPresent ? s.Updates.Count(u => !u.EvaluationState.NeedsReboot()) : null;
+        IisText = s.IisInstalled switch
+        {
+            null => "",
+            false => "No",
+            true => string.IsNullOrEmpty(s.IisServiceState) ? "Yes" : $"Yes ({s.IisServiceState})",
+        };
         ApplyReboot(s.Reboot);
         if (!s.ConfigMgrClientPresent) Message = "ConfigMgr client is not installed";
         UpdateHealth();
     }
 
-    public void ApplyReboot(RebootStatus r)
+    public void ApplyReboot(RebootStatus r, WinRmTransport? transport = null)
     {
+        if (transport is WinRmTransport t)
+            Connection = t == WinRmTransport.Https ? "HTTPS" : "HTTP";
         Reboot = r;
         RebootPending = r.IsPending;
         RebootText = r.IsPending ? "Yes: " + string.Join(", ", r.Reasons.Where(x => !x.EndsWith("(info)"))) : "No";
@@ -62,9 +78,11 @@ public sealed partial class ServerRowViewModel : ObservableObject
 
     public void UpdateHealth()
     {
-        if (string.IsNullOrEmpty(Connection)) Health = ServerHealth.Unknown;
-        else if (RebootPending || UpdateCount > 0 || Updates.Any(u => u.EvaluationState == UpdateEvaluationState.Error))
+        if (RebootPending || UpdateCount > 0 || Updates.Any(u => u.EvaluationState == UpdateEvaluationState.Error))
             Health = ServerHealth.Attention;
-        else Health = ServerHealth.Ok;
+        else if (string.IsNullOrEmpty(Connection) && Reboot is null)
+            Health = ServerHealth.Unknown;
+        else
+            Health = ServerHealth.Ok;
     }
 }

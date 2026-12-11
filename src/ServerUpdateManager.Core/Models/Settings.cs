@@ -49,4 +49,6 @@ public sealed class AppSettings
     public int RebootTimeoutMinutes { get; set; } = 20;
     public int InstallPollSeconds { get; set; } = 20;
     public int HideInactiveDays { get; set; } = 90;
+    public bool DetectIis { get; set; }
+    public AdDeviceType AdDeviceType { get; set; } = AdDeviceType.Servers;
 }

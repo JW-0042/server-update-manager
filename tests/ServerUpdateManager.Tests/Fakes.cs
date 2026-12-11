@@ -46,10 +46,14 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
     public List<IReadOnlyCollection<string>> InstallCalls { get; } = new();
     public uint InstallReturnValue { get; set; }
     public string? CcmExecState { get; set; } = "Running";
+    public string? IisState { get; set; }
+    public bool IisQueried { get; private set; }
     public RebootStatus Reboot { get; set; } = RebootStatus.NotPending;
     public Queue<DateTime> BootTimes { get; } = new();
     private DateTime _lastBoot = new(2026, 12, 1);
     public int FailConnectTimes { get; set; }
+    public int FailGetUpdatesTimes { get; set; }
+    public int ConnectCount { get; private set; }
     public bool Restarted { get; private set; }
 
     public string Host => "srv01.corp.test";
@@ -57,6 +61,7 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
 
     public Task<IServerConnection> ConnectAsync(string host, CancellationToken ct)
     {
+        ConnectCount++;
         if (FailConnectTimes > 0)
         {
             FailConnectTimes--;
@@ -73,8 +78,19 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
 
     public Task<string?> GetCcmExecStateAsync(CancellationToken ct) => Task.FromResult(CcmExecState);
 
+    public Task<string?> GetIisStateAsync(CancellationToken ct)
+    {
+        IisQueried = true;
+        return Task.FromResult(IisState);
+    }
+
     public Task<IReadOnlyList<SoftwareUpdateInfo>> GetUpdatesAsync(CancellationToken ct)
     {
+        if (FailGetUpdatesTimes > 0)
+        {
+            FailGetUpdatesTimes--;
+            throw new RemoteOperationException("transient drop");
+        }
         if (UpdateSnapshots.Count > 0) _last = UpdateSnapshots.Dequeue();
         return Task.FromResult(_last);
     }

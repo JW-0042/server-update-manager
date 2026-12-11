@@ -28,9 +28,17 @@ public partial class App : Application
         main.Show();
     }
 
-    private static void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
+    protected override void OnExit(ExitEventArgs e)
     {
+        Services?.Dispose();
+        base.OnExit(e);
+    }
+
+    private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        try { Services?.Log.Write(Services.OperatorName, "-", "Unhandled", e.Exception.ToString()); } catch { /* best effort */ }
         MessageBox.Show(e.Exception.Message, "Unexpected error", MessageBoxButton.OK, MessageBoxImage.Error);
         e.Handled = true;
+        if (MainWindow is null) Shutdown(1);
     }
 }

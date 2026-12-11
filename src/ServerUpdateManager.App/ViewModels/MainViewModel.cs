@@ -36,6 +36,7 @@ public sealed partial class MainViewModel : ObservableObject
             Groups.Add(new GroupViewModel(g));
 
         _maxParallel = services.Settings.MaxParallel;
+        _detectIis = services.Settings.DetectIis;
         services.Log.LineWritten += line => Application.Current?.Dispatcher.BeginInvoke(() =>
         {
             LogLines.Add(line);
@@ -54,6 +55,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _parallel = true;
     [ObservableProperty] private int _maxParallel;
     [ObservableProperty] private bool _stopOnError;
+    [ObservableProperty] private bool _detectIis;
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ScanCommand), nameof(InstallCommand), nameof(CheckRebootCommand),
         nameof(RestartCommand), nameof(TriggerScanCommand), nameof(CancelJobCommand))]
@@ -62,7 +64,19 @@ public sealed partial class MainViewModel : ObservableObject
 
     partial void OnMaxParallelChanged(int value)
     {
-        _services.Settings.MaxParallel = Math.Clamp(value, 1, 50);
+        var clamped = Math.Clamp(value, 1, 50);
+        if (clamped != value)
+        {
+            MaxParallel = clamped;
+            return;
+        }
+        _services.Settings.MaxParallel = clamped;
+        _services.SaveSettings();
+    }
+
+    partial void OnDetectIisChanged(bool value)
+    {
+        _services.Settings.DetectIis = value;
         _services.SaveSettings();
     }
 
@@ -206,13 +220,21 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var path = Dialogs.PickOpenFile("JSON (*.json)|*.json");
         if (path is null) return;
-        foreach (var g in GroupStore.Import(path))
+        try
         {
-            if (Groups.Any(x => string.Equals(x.Name, g.Name, StringComparison.CurrentCultureIgnoreCase)))
-                g.Name += " (imported)";
-            Groups.Add(new GroupViewModel(g));
+            var imported = GroupStore.Import(path);
+            foreach (var g in imported)
+            {
+                if (Groups.Any(x => string.Equals(x.Name, g.Name, StringComparison.CurrentCultureIgnoreCase)))
+                    g.Name += " (imported)";
+                Groups.Add(new GroupViewModel(g));
+            }
+            SaveGroups();
         }
-        SaveGroups();
+        catch (Exception ex)
+        {
+            Dialogs.ShowError($"Failed to import groups: {ex.Message}");
+        }
     }
 
     [RelayCommand]
@@ -227,7 +249,9 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var status = await _services.Operations.ScanAsync(row.Host, ct);
         row.ApplyStatus(status);
-        return $"{row.UpdateCount?.ToString() ?? "-"} updates, restart pending: {row.RebootText}";
+        return status.ConfigMgrClientPresent
+            ? $"{row.UpdateCount} updates, restart pending: {row.RebootText}"
+            : $"ConfigMgr client is not installed; restart pending: {row.RebootText}";
     });
 
     [RelayCommand(CanExecute = nameof(CanRunJob))]
@@ -259,7 +283,8 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanRunJob))]
     private Task CheckReboot() => RunJobAsync("Check restart", async (row, ct) =>
     {
-        row.ApplyReboot(await _services.Operations.GetRebootStatusAsync(row.Host, ct));
+        var result = await _services.Operations.GetRebootStatusAsync(row.Host, ct);
+        row.ApplyReboot(result.Reboot, result.Transport);
         return row.RebootText;
     });
 
@@ -306,7 +331,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         IsJobRunning = true;
         _jobCts = new CancellationTokenSource();
-        var options = new JobOptions(Parallel ? ExecutionMode.Parallel : ExecutionMode.Sequential, MaxParallel, StopOnError);
+        var options = new JobOptions(Parallel ? ExecutionMode.Parallel : ExecutionMode.Sequential, Math.Clamp(MaxParallel, 1, 50), StopOnError);
         var op = _services.OperatorName;
         JobSummary = $"{action}: running on {targets.Count} servers";
         _services.Log.Write(op, "-", action, $"Start: {targets.Count} servers, {options.Mode}, max {options.MaxParallel}");
@@ -314,6 +339,7 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (var t in targets)
         {
             t.JobState = "Queued";
+            t.HasProgress = false;
             t.Progress = 0;
             t.Message = "";
         }
@@ -375,19 +401,22 @@ public sealed partial class MainViewModel : ObservableObject
         var path = Dialogs.PickSaveFile($"servers-{DateTime.Now:yyyyMMdd-HHmm}.csv", "CSV (*.csv)|*.csv");
         if (path is null) return;
         static string Q(object? v) => "\"" + (v?.ToString() ?? "").Replace("\"", "\"\"") + "\"";
-        var lines = new List<string> { "Server;WinRM;OS;Last boot;Updates;Pending restart;Job;Message" };
+        var lines = new List<string> { "Server;WinRM;OS;IIS;Last boot;Updates;Pending restart;Job;Message" };
         lines.AddRange(Servers.Select(s => string.Join(";",
-            Q(s.Host), Q(s.Connection), Q(s.OperatingSystem), Q(s.LastBoot), Q(s.UpdateCount), Q(s.RebootText), Q(s.JobState), Q(s.Message))));
+            Q(s.Host), Q(s.Connection), Q(s.OperatingSystem), Q(s.IisText), Q(s.LastBoot), Q(s.UpdateCount), Q(s.RebootText), Q(s.JobState), Q(s.Message))));
         System.IO.File.WriteAllLines(path, lines, new System.Text.UTF8Encoding(true));
     }
 
     [RelayCommand]
-    private void OpenLogFolder() =>
+    private void OpenLogFolder()
+    {
+        System.IO.Directory.CreateDirectory(_services.Paths.LogDirectory);
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = _services.Paths.LogDirectory,
             UseShellExecute = true,
         });
+    }
 
     /// <summary>Writes progress straight into the row (WPF marshals scalar property changes to the UI thread).</summary>
     private sealed class RowProgress(ServerRowViewModel row) : IProgress<OperationProgress>
@@ -395,7 +424,11 @@ public sealed partial class MainViewModel : ObservableObject
         public void Report(OperationProgress value)
         {
             row.Message = value.Message;
-            if (value.Percent is int p) row.Progress = p;
+            if (value.Percent is int p)
+            {
+                row.HasProgress = true;
+                row.Progress = p;
+            }
         }
     }
 }

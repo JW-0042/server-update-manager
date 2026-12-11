@@ -23,6 +23,9 @@ public interface IServerConnection : IDisposable
     /// <summary>State of the CcmExec service, or null when the ConfigMgr client is not installed.</summary>
     Task<string?> GetCcmExecStateAsync(CancellationToken ct);
 
+    /// <summary>State of the W3SVC service, or null when IIS is not installed.</summary>
+    Task<string?> GetIisStateAsync(CancellationToken ct);
+
     /// <summary>CCM_SoftwareUpdate where ComplianceState = 0 (what Software Center lists).</summary>
     Task<IReadOnlyList<SoftwareUpdateInfo>> GetUpdatesAsync(CancellationToken ct);
 

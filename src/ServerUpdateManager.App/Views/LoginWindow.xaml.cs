@@ -6,6 +6,8 @@ namespace ServerUpdateManager.App.Views;
 public partial class LoginWindow : Window
 {
     private readonly AppServices _services;
+    private CancellationTokenSource? _loginCts;
+    private bool _closed;
 
     public LoginWindow(AppServices services)
     {
@@ -18,6 +20,11 @@ public partial class LoginWindow : Window
         HttpsBox.IsChecked = s.PreferHttps;
         FallbackBox.IsChecked = s.AllowHttpFallback;
         Loaded += (_, _) => (string.IsNullOrEmpty(UserBox.Text) ? (UIElement)UserBox : PasswordBox).Focus();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _loginCts?.Cancel();
+        };
     }
 
     private async void OnLogin(object sender, RoutedEventArgs e)
@@ -28,7 +35,8 @@ public partial class LoginWindow : Window
         if (user.Contains('\\')) user = user[(user.IndexOf('\\') + 1)..];
         if (user.Contains('@')) user = user[..user.IndexOf('@')];
 
-        if (domain.Length == 0 || user.Length == 0 || PasswordBox.SecurePassword.Length == 0)
+        using var securePassword = PasswordBox.SecurePassword;
+        if (domain.Length == 0 || user.Length == 0 || securePassword.Length == 0)
         {
             ShowError("Enter the domain, user name and password.");
             return;
@@ -36,10 +44,13 @@ public partial class LoginWindow : Window
 
         LoginButton.IsEnabled = false;
         ErrorText.Visibility = Visibility.Collapsed;
+        using var cts = new CancellationTokenSource();
+        _loginCts = cts;
         try
         {
-            _services.SetCredential(new AdminCredential(domain, user, PasswordBox.SecurePassword));
-            await _services.Directory.ValidateCredentialAsync(CancellationToken.None);
+            _services.SetCredential(new AdminCredential(domain, user, securePassword));
+            await _services.Directory.ValidateCredentialAsync(cts.Token);
+            if (_closed) return;
 
             var s = _services.Settings;
             s.Domain = domain;
@@ -51,13 +62,18 @@ public partial class LoginWindow : Window
 
             DialogResult = true;
         }
+        catch (OperationCanceledException) when (_closed)
+        {
+            // Window was closed while validating.
+        }
         catch (Exception ex)
         {
-            ShowError(ex.Message);
+            if (!_closed) ShowError(ex.Message);
         }
         finally
         {
-            LoginButton.IsEnabled = true;
+            if (ReferenceEquals(_loginCts, cts)) _loginCts = null;
+            if (!_closed) LoginButton.IsEnabled = true;
         }
     }
 

@@ -82,10 +82,13 @@
                     </WrapPanel>
                     <WrapPanel Margin="0,0,0,6">
                         <RadioButton Content="In parallel, at most" IsChecked="{Binding Parallel}" VerticalAlignment="Center" GroupName="mode" />
-                        <TextBox Text="{Binding MaxParallel, UpdateSourceTrigger=PropertyChanged}" Width="40" Margin="4,0,12,0" />
+                        <TextBox Text="{Binding MaxParallel}" Width="40" Margin="4,0,12,0" />
                         <RadioButton Content="One by one" IsChecked="{Binding Parallel, Converter={StaticResource InvertBool}}" VerticalAlignment="Center" GroupName="mode" Margin="0,0,12,0" />
                         <CheckBox Content="Stop at first error" IsChecked="{Binding StopOnError}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <CheckBox Content="Detect IIS" IsChecked="{Binding DetectIis}" VerticalAlignment="Center" Margin="0,0,12,0"
+                                  ToolTip="Check whether IIS (W3SVC) is installed during Check status" />
                         <Button Content="Select pending restart" Command="{Binding SelectPendingRebootCommand}" />
+                        <Button Content="Remove from group" Command="{Binding RemoveFromGroupCommand}" />
                     </WrapPanel>
                     <TextBlock Text="{Binding TargetDescription}" Foreground="#555" Margin="0,0,0,4"
                                ToolTip="With nothing selected, the action applies to all servers of the selected groups." />
@@ -98,6 +101,7 @@
                         <DataGridTextColumn Header="Server" Binding="{Binding Host}" Width="200" />
                         <DataGridTextColumn Header="WinRM" Binding="{Binding Connection}" Width="60" />
                         <DataGridTextColumn Header="OS" Binding="{Binding OperatingSystem}" Width="170" />
+                        <DataGridTextColumn Header="IIS" Binding="{Binding IisText}" Width="95" />
                         <DataGridTextColumn Header="Updates" Binding="{Binding UpdateCount}" Width="60" />
                         <DataGridTextColumn Header="Pending restart" Binding="{Binding RebootText}" Width="150" />
                         <DataGridTextColumn Header="Last boot" Binding="{Binding LastBoot, StringFormat=g}" Width="120" />
@@ -106,7 +110,7 @@
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <ProgressBar Value="{Binding Progress}" Height="12" Margin="2"
-                                                 IsIndeterminate="{Binding IsBusy}" />
+                                                 IsIndeterminate="{Binding IsIndeterminate}" />
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
