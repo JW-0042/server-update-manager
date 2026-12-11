@@ -8,6 +8,8 @@ namespace ServerUpdateManager.App.Views;
 
 public partial class MainWindow : Window
 {
+    private GridLength _savedGroupsWidth = new(240);
+
     public MainWindow()
     {
         InitializeComponent();
@@ -16,6 +18,12 @@ public partial class MainWindow : Window
         {
             if (DataContext is not MainViewModel vm) return;
             vm.Dialogs = new WpfDialogs(this);
+            ApplyGroupsVisibility(vm.ShowGroups);
+            vm.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(MainViewModel.ShowGroups))
+                    ApplyGroupsVisibility(vm.ShowGroups);
+            };
             vm.SelectRowsRequested += rows =>
             {
                 ServerGrid.SelectedItems.Clear();
@@ -26,6 +34,28 @@ public partial class MainWindow : Window
                 if (LogList.Items.Count > 0) LogList.ScrollIntoView(LogList.Items[LogList.Items.Count - 1]);
             };
         };
+    }
+
+    private void ApplyGroupsVisibility(bool visible)
+    {
+        if (visible)
+        {
+            GroupsColumn.MinWidth = 160;
+            GroupsColumn.Width = _savedGroupsWidth;
+            SplitterColumn.Width = new GridLength(5);
+            GroupsPanel.Visibility = Visibility.Visible;
+            GroupsSplitter.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            if (GroupsColumn.ActualWidth >= 160)
+                _savedGroupsWidth = new GridLength(GroupsColumn.ActualWidth);
+            GroupsColumn.MinWidth = 0;
+            GroupsColumn.Width = new GridLength(0);
+            SplitterColumn.Width = new GridLength(0);
+            GroupsPanel.Visibility = Visibility.Collapsed;
+            GroupsSplitter.Visibility = Visibility.Collapsed;
+        }
     }
 
     private MainViewModel Vm => (MainViewModel)DataContext;

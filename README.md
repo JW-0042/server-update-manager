@@ -1,31 +1,36 @@
 # Server Update Manager
 
-A GUI tool for Windows administrators. Over WinRM it shows which servers have updates waiting in Software Center (Configuration Manager), installs them without a restart, shows which servers have a pending restart, and restarts them, in parallel or one by one.
+A GUI tool for Windows administrators. Over WinRM it shows which devices have updates waiting in Software Center (Configuration Manager), detects IIS servers, installs updates without a restart, checks pending restarts, and restarts servers — in parallel or one by one, with per-server locking so multiple jobs can run at the same time.
+
+> **Fast IIS vulnerability remediation:** With built-in **IIS detection (`W3SVC`)**, concurrent per-server jobs, and immediate Software Center update installation, this tool is ideal for quickly identifying IIS servers and rolling out urgent patches such as **IIS2Bleed (CVE-2026-145705)** and **NemesIIS (CVE-2026-142748)** across your environment.
 
 ## Features
 
-- **Sign-in** with a domain account you type in. The password stays in memory only and is never saved.
-- **AD browser**: finds enabled computer accounts with a server OS (LDAP, no RSAT needed), filters by name, OS and inactivity.
-- **Custom server groups** (stored locally in `%APPDATA%\ServerUpdateManager\groups.json`), with import and export. Selecting several groups runs actions on all their servers.
-- **Actions** on the selected servers, or on all servers of the selected groups:
-  - *Check status*: OS, last boot, Software Center updates, pending restart.
-  - *Install updates*: everything Software Center offers (`CCM_SoftwareUpdatesManager.InstallUpdates`), without a restart, with progress.
-  - *Check restart*: ConfigMgr (`DetermineIfRebootPending`), CBS, Windows Update; PendingFileRenameOperations is shown for information only.
-  - *Restart*: `Win32ShutdownTracker` with a comment in the event log, then waits until the server is back and CcmExec is running.
-  - *SCCM scan*: Software Updates Scan and Deployment Evaluation Cycle.
-- **Mode**: in parallel (at most N at a time) or one by one; optionally stop at the first error; cancel a running job.
+- **Sign-in** with a domain account you type in. The password stays in memory only (`SecureString`) and is never saved.
+- **AD browser**: searches enabled computer accounts via LDAP (no RSAT needed), with a **Type** selector for **Servers**, **Windows 10 / 11**, or **All devices**, plus filters by name, OS, and inactivity.
+- **Custom server groups** (stored locally in `%APPDATA%\ServerUpdateManager\groups.json`), with import, export, and remove-from-group. Selecting several groups runs actions on all their servers.
+- **Collapsible Groups sidebar**: use **Hide groups / Show groups** to collapse the sidebar and use the full window width for the servers table.
+- **Per-server locking & concurrent jobs**: running a job on one or more servers locks only those servers, so you can immediately start other jobs on the remaining servers in the same group. **Cancel job** cancels only selected busy servers, or all running jobs when none are selected.
+- **IIS detection**: optional **Detect IIS** checkbox checks whether IIS (`W3SVC`) is installed and running during *Check status*, shown in the **IIS** column, server detail window, and CSV export — ideal for prioritizing emergency IIS patching (e.g., **IIS2Bleed – CVE-2026-145705** and **NemesIIS – CVE-2026-142748**).
+- **Actions** on the selected servers, or on all available (non-busy) servers of the selected groups:
+  - *Check status*: OS, last boot, optional IIS (`W3SVC`) state, Software Center updates, pending restart.
+  - *Install updates*: everything Software Center offers (`CCM_SoftwareUpdatesManager.InstallUpdates`), without a restart, with real-time progress and automatic local fallback when WS-Man rejects embedded CIM instances.
+  - *Check restart*: ConfigMgr (`DetermineIfRebootPending`), CBS, Windows Update; `PendingFileRenameOperations` is shown for information only.
+  - *Restart*: `Win32ShutdownTracker` with a comment in the event log, then waits until the server is back and `CcmExec` is running.
+  - *SCCM scan*: Software Updates Scan and Deployment Evaluation Cycle (`SMS_Client.TriggerSchedule`, with automatic local fallback if needed).
+- **Mode**: in parallel (at most N at a time, 1–50) or one by one; optionally stop at the first error.
 - **Logs** in `%LOCALAPPDATA%\ServerUpdateManager\logs\`, CSV export of the server table.
-- The version is shown in the window title.
+- Custom Windows 11 app icon and version shown in the window title.
 
 ## Download
 
 `ServerUpdateManager.exe` and `Sign-Tool.ps1` are in [Releases](https://github.com/JW-0042/server-update-manager/releases/latest) and can be downloaded without a GitHub account. The release build is unsigned; sign it as described under Signing.
 
-To publish a new release: on GitHub open Releases → *Draft a new release* → new tag such as `v0.2.0` on `main` → *Publish release*. The build stamps the tag's version into the .exe and attaches the .exe and `Sign-Tool.ps1` within a few minutes. Pushing a `v*` tag from the command line works too.
+To publish a new release: on GitHub open Releases → *Draft a new release* → new tag such as `v0.4.2` on `main` → *Publish release*. The build stamps the tag's version into the .exe and attaches the .exe and `Sign-Tool.ps1` within a few minutes. Pushing a `v*` tag from the command line works too.
 
 ## How it works
 
-One self-contained .exe (.NET 10, WPF). It talks to servers through CIM over WinRM (WS-Man), directly to the ConfigMgr client's WMI classes in `ROOT\ccm\ClientSDK`. No script runs on the servers, so PowerShell 5.1 and a running WinRM service are enough.
+One self-contained .exe (.NET 10, WPF). It talks to servers through CIM over WinRM (WS-Man), directly to the ConfigMgr client's WMI classes in `ROOT\ccm\ClientSDK` and `ROOT\ccm`. When WS-Man rejects embedded CIM instances on `InstallUpdates` or `TriggerSchedule`, it falls back to invoking the CIM method locally on the target server via `Win32_Process.Create` (Windows PowerShell 5.1 is enough).
 
 WinRM: HTTPS (5986) first; if the listener is missing or the port does not answer, HTTP (5985) with Kerberos encryption. A certificate or sign-in error does not fall back to HTTP; it is shown instead.
 
@@ -51,7 +56,7 @@ dotnet test tests/ServerUpdateManager.Tests
 dotnet publish src/ServerUpdateManager.App -c Release -o publish
 ```
 
-The version comes from `<Version>` in `Directory.Build.props`; a release build overrides it with the tag (`v0.2.0` → `0.2.0`).
+The version comes from `<Version>` in `Directory.Build.props`; a release build overrides it with the tag (`v0.4.2` → `0.4.2`).
 
 ## Signing
 
@@ -67,7 +72,11 @@ The script finds valid code-signing certificates (CurrentUser\My, LocalMachine\M
 
 | Folder | Contents |
 | --- | --- |
-| `src/ServerUpdateManager.Core` | CIM remoting, AD search, install and restart workflows, job runner, storage |
-| `src/ServerUpdateManager.App` | WPF GUI (MVVM, CommunityToolkit.Mvvm) |
-| `tests/ServerUpdateManager.Tests` | Unit tests for the job runner, workflows and LDAP filter (no real servers) |
+| `src/ServerUpdateManager.Core` | CIM remoting, AD search, install and restart workflows, job runner, per-server locks, storage |
+| `src/ServerUpdateManager.App` | WPF GUI (MVVM, CommunityToolkit.Mvvm), app icon |
+| `tests/ServerUpdateManager.Tests` | Unit tests for the job runner, locks, workflows, storage and LDAP filters (no real servers) |
 | `tools/Sign-Tool.ps1` | Signs the .exe on another PC |
+
+## License
+
+This project is **open-source** under the [MIT License](LICENSE). You are free to use, modify, and fork it, **provided that you keep the copyright notice and include clear attribution to the original author (Jozef / JW-0042) in any forks or redistributions**.

@@ -35,6 +35,7 @@ public sealed partial class ServerRowViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsIndeterminate))]
     private bool _isBusy;
+    [ObservableProperty] private bool _isLocked;
     [ObservableProperty] private ServerHealth _health;
     [ObservableProperty] private IReadOnlyList<SoftwareUpdateInfo> _updates = [];
     [ObservableProperty] private RebootStatus? _reboot;

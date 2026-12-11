@@ -25,9 +25,10 @@ public sealed partial class MainViewModel : ObservableObject
 {
     private readonly AppServices _services;
     private readonly Dictionary<string, ServerRowViewModel> _rows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ServerLockManager _locks = new();
     private List<GroupViewModel> _selectedGroups = [];
     private List<ServerRowViewModel> _selectedServers = [];
-    private CancellationTokenSource? _jobCts;
+    private int _activeJobCount;
 
     public MainViewModel(AppServices services)
     {
@@ -37,6 +38,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         _maxParallel = services.Settings.MaxParallel;
         _detectIis = services.Settings.DetectIis;
+        _showGroups = services.Settings.ShowGroups;
         services.Log.LineWritten += line => Application.Current?.Dispatcher.BeginInvoke(() =>
         {
             LogLines.Add(line);
@@ -57,10 +59,14 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _stopOnError;
     [ObservableProperty] private bool _detectIis;
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(ScanCommand), nameof(InstallCommand), nameof(CheckRebootCommand),
-        nameof(RestartCommand), nameof(TriggerScanCommand), nameof(CancelJobCommand))]
-    private bool _isJobRunning;
+    [NotifyPropertyChangedFor(nameof(ToggleGroupsLabel))]
+    private bool _showGroups = true;
     [ObservableProperty] private string _jobSummary = "";
+
+    public string ToggleGroupsLabel => ShowGroups ? "Hide groups" : "Show groups";
+
+    [RelayCommand]
+    private void ToggleGroups() => ShowGroups = !ShowGroups;
 
     partial void OnMaxParallelChanged(int value)
     {
@@ -80,12 +86,55 @@ public sealed partial class MainViewModel : ObservableObject
         _services.SaveSettings();
     }
 
-    public string TargetDescription => _selectedServers.Count > 0
-        ? $"Target: {_selectedServers.Count} selected servers"
-        : $"Target: all servers shown ({Servers.Count})";
+    partial void OnShowGroupsChanged(bool value)
+    {
+        _services.Settings.ShowGroups = value;
+        _services.SaveSettings();
+    }
+
+    public string TargetDescription
+    {
+        get
+        {
+            var all = Targets();
+            var busy = all.Count(r => _locks.IsLocked(r.Host));
+            var free = all.Count - busy;
+            if (_selectedServers.Count > 0)
+            {
+                if (busy == 0) return $"Target: {all.Count} selected servers";
+                if (free == 0) return $"Target: all {all.Count} selected servers are busy";
+                return $"Target: {free} of {all.Count} selected servers ({busy} busy)";
+            }
+
+            if (busy == 0) return $"Target: all servers shown ({all.Count})";
+            if (free == 0) return $"Target: all {all.Count} servers shown are busy";
+            return $"Target: {free} of {all.Count} servers shown ({busy} busy)";
+        }
+    }
 
     private IReadOnlyList<ServerRowViewModel> Targets() =>
         _selectedServers.Count > 0 ? _selectedServers.ToList() : Servers.ToList();
+
+    private IReadOnlyList<ServerRowViewModel> AvailableTargets() =>
+        Targets().Where(r => !_locks.IsLocked(r.Host)).ToList();
+
+    private void NotifyJobStateChanged()
+    {
+        void Update()
+        {
+            OnPropertyChanged(nameof(TargetDescription));
+            ScanCommand.NotifyCanExecuteChanged();
+            InstallCommand.NotifyCanExecuteChanged();
+            CheckRebootCommand.NotifyCanExecuteChanged();
+            RestartCommand.NotifyCanExecuteChanged();
+            TriggerScanCommand.NotifyCanExecuteChanged();
+            CancelJobCommand.NotifyCanExecuteChanged();
+        }
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) Update();
+        else dispatcher.BeginInvoke(Update);
+    }
 
     public ServerRowViewModel Row(string host)
     {
@@ -105,7 +154,7 @@ public sealed partial class MainViewModel : ObservableObject
     public void SetSelectedServers(IEnumerable<ServerRowViewModel> rows)
     {
         _selectedServers = rows.ToList();
-        OnPropertyChanged(nameof(TargetDescription));
+        NotifyJobStateChanged();
         RemoveFromGroupCommand.NotifyCanExecuteChanged();
     }
 
@@ -118,7 +167,7 @@ public sealed partial class MainViewModel : ObservableObject
             .OrderBy(h => h, StringComparer.OrdinalIgnoreCase);
         Servers.Clear();
         foreach (var h in hosts) Servers.Add(Row(h));
-        OnPropertyChanged(nameof(TargetDescription));
+        NotifyJobStateChanged();
         RenameGroupCommand.NotifyCanExecuteChanged();
         DeleteGroupCommand.NotifyCanExecuteChanged();
         AddServersCommand.NotifyCanExecuteChanged();
@@ -242,9 +291,9 @@ public sealed partial class MainViewModel : ObservableObject
 
     // ---------- server actions ----------
 
-    private bool CanRunJob() => !IsJobRunning;
+    private bool CanRunJob() => AvailableTargets().Count > 0;
 
-    [RelayCommand(CanExecute = nameof(CanRunJob))]
+    [RelayCommand(CanExecute = nameof(CanRunJob), AllowConcurrentExecutions = true)]
     private Task Scan() => RunJobAsync("Check status", async (row, ct) =>
     {
         var status = await _services.Operations.ScanAsync(row.Host, ct);
@@ -254,10 +303,10 @@ public sealed partial class MainViewModel : ObservableObject
             : $"ConfigMgr client is not installed; restart pending: {row.RebootText}";
     });
 
-    [RelayCommand(CanExecute = nameof(CanRunJob))]
+    [RelayCommand(CanExecute = nameof(CanRunJob), AllowConcurrentExecutions = true)]
     private Task Install()
     {
-        var targets = Targets();
+        var targets = AvailableTargets();
         if (targets.Count == 0) return Task.CompletedTask;
         if (!Dialogs.Confirm("Install updates",
                 $"Install all updates that Software Center offers on {targets.Count} servers?\n\n" +
@@ -280,7 +329,7 @@ public sealed partial class MainViewModel : ObservableObject
         }, targets);
     }
 
-    [RelayCommand(CanExecute = nameof(CanRunJob))]
+    [RelayCommand(CanExecute = nameof(CanRunJob), AllowConcurrentExecutions = true)]
     private Task CheckReboot() => RunJobAsync("Check restart", async (row, ct) =>
     {
         var result = await _services.Operations.GetRebootStatusAsync(row.Host, ct);
@@ -288,10 +337,10 @@ public sealed partial class MainViewModel : ObservableObject
         return row.RebootText;
     });
 
-    [RelayCommand(CanExecute = nameof(CanRunJob))]
+    [RelayCommand(CanExecute = nameof(CanRunJob), AllowConcurrentExecutions = true)]
     private Task Restart()
     {
-        var targets = Targets();
+        var targets = AvailableTargets();
         if (targets.Count == 0) return Task.CompletedTask;
         var list = string.Join("\n", targets.Take(25).Select(t => "  " + t.Host)) + (targets.Count > 25 ? $"\n  … and {targets.Count - 25} more" : "");
         var mode = Parallel ? $"in parallel ({MaxParallel} at a time)" : "one by one, the next after the previous one is back";
@@ -307,46 +356,67 @@ public sealed partial class MainViewModel : ObservableObject
         }, targets);
     }
 
-    [RelayCommand(CanExecute = nameof(CanRunJob))]
+    [RelayCommand(CanExecute = nameof(CanRunJob), AllowConcurrentExecutions = true)]
     private Task TriggerScan() => RunJobAsync("SCCM scan", async (row, ct) =>
     {
         await _services.Operations.TriggerUpdateScanAsync(row.Host, ct);
         return "Scan started; run Check status in a few minutes";
     });
 
-    private bool CanCancel() => IsJobRunning;
+    private bool CanCancel() => _locks.LockedCount > 0;
 
     [RelayCommand(CanExecute = nameof(CanCancel))]
-    private void CancelJob() => _jobCts?.Cancel();
+    private void CancelJob()
+    {
+        var selectedBusy = _selectedServers.Where(s => _locks.IsLocked(s.Host)).Select(s => s.Host).ToList();
+        if (selectedBusy.Count > 0)
+            _locks.Cancel(selectedBusy);
+        else
+            _locks.CancelAll();
+    }
 
     private async Task RunJobAsync(string action, Func<ServerRowViewModel, CancellationToken, Task<string>> work,
         IReadOnlyList<ServerRowViewModel>? targets = null)
     {
-        targets ??= Targets();
-        if (targets.Count == 0)
+        var candidates = targets ?? AvailableTargets();
+        if (candidates.Count == 0)
         {
-            Dialogs.ShowError("Select a group or servers.");
+            Dialogs.ShowError(Targets().Count == 0 ? "Select a group or servers." : "All targeted servers are currently busy.");
             return;
         }
 
-        IsJobRunning = true;
-        _jobCts = new CancellationTokenSource();
+        var tokens = _locks.TryAcquire(candidates.Select(t => t.Host));
+        var lockedTargets = candidates
+            .Where(t => tokens.ContainsKey(t.Host))
+            .DistinctBy(t => t.Host, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (lockedTargets.Count == 0)
+        {
+            Dialogs.ShowError("All targeted servers are currently busy.");
+            return;
+        }
+
+        var activeJobs = Interlocked.Increment(ref _activeJobCount);
         var options = new JobOptions(Parallel ? ExecutionMode.Parallel : ExecutionMode.Sequential, Math.Clamp(MaxParallel, 1, 50), StopOnError);
         var op = _services.OperatorName;
-        JobSummary = $"{action}: running on {targets.Count} servers";
-        _services.Log.Write(op, "-", action, $"Start: {targets.Count} servers, {options.Mode}, max {options.MaxParallel}");
+        JobSummary = activeJobs == 1
+            ? $"{action}: running on {lockedTargets.Count} servers"
+            : $"Running {activeJobs} jobs ({_locks.LockedCount} servers busy) — started {action} on {lockedTargets.Count}";
+        _services.Log.Write(op, "-", action, $"Start: {lockedTargets.Count} servers, {options.Mode}, max {options.MaxParallel}");
 
-        foreach (var t in targets)
+        foreach (var t in lockedTargets)
         {
+            t.IsLocked = true;
             t.JobState = "Queued";
             t.HasProgress = false;
             t.Progress = 0;
             t.Message = "";
         }
+        NotifyJobStateChanged();
 
         try
         {
-            var results = await JobRunner.RunAsync(targets, options, async (row, ct) =>
+            var results = await JobRunner.RunAsync(lockedTargets, options, async (row, ct) =>
             {
                 row.IsBusy = true;
                 row.JobState = action;
@@ -379,19 +449,32 @@ public sealed partial class MainViewModel : ObservableObject
                 {
                     _services.Log.Write(op, row.Host, action, row.JobState);
                 }
-            }, _jobCts.Token);
+
+                // Release this server's lock immediately so another job can target it while other servers continue.
+                if (_locks.Release(row.Host, tokens[row.Host]))
+                    row.IsLocked = false;
+                NotifyJobStateChanged();
+            }, row => tokens[row.Host]);
 
             var ok = results.Values.Count(v => v == JobItemOutcome.Succeeded);
             var failed = results.Values.Count(v => v == JobItemOutcome.Failed);
             var skipped = results.Count - ok - failed;
-            JobSummary = $"{action}: done {ok}, failed {failed}, skipped/canceled {skipped} ({DateTime.Now:t})";
-            _services.Log.Write(op, "-", action, JobSummary);
+            var summary = $"{action}: done {ok}, failed {failed}, skipped/canceled {skipped} ({DateTime.Now:t})";
+            _services.Log.Write(op, "-", action, summary);
+            var remainingBusy = _locks.LockedCount;
+            JobSummary = remainingBusy > 0
+                ? $"{summary} | {remainingBusy} servers still busy"
+                : summary;
         }
         finally
         {
-            IsJobRunning = false;
-            _jobCts.Dispose();
-            _jobCts = null;
+            foreach (var t in lockedTargets)
+            {
+                if (_locks.Release(t.Host, tokens[t.Host]))
+                    t.IsLocked = false;
+            }
+            Interlocked.Decrement(ref _activeJobCount);
+            NotifyJobStateChanged();
         }
     }
 

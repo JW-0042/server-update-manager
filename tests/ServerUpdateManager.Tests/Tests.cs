@@ -84,6 +84,61 @@ public class JobRunnerTests
         Assert.Equal(JobItemOutcome.Skipped, result["b"]);
     }
 
+    [Fact]
+    public async Task Per_item_cancel_only_cancels_selected_server()
+    {
+        var locks = new ServerLockManager();
+        var tokens = locks.TryAcquire(["srv1", "srv2"]);
+
+        var result = await JobRunner.RunAsync(["srv1", "srv2"], new JobOptions(ExecutionMode.Parallel, 2, false), async (s, ct) =>
+        {
+            if (s == "srv1")
+            {
+                locks.Cancel(["srv1"]);
+                await Task.Delay(1000, ct);
+            }
+            else
+            {
+                await Task.Delay(20, ct);
+            }
+        }, (s, _, _) => locks.Release(s, tokens[s]), s => tokens[s]);
+
+        Assert.Equal(JobItemOutcome.Canceled, result["srv1"]);
+        Assert.Equal(JobItemOutcome.Succeeded, result["srv2"]);
+        Assert.Equal(0, locks.LockedCount);
+    }
+
+    [Fact]
+    public void ServerLockManager_locks_only_acquired_hosts_and_protects_reacquired_locks()
+    {
+        var locks = new ServerLockManager();
+        var job1 = locks.TryAcquire(["srv1", "srv2"]);
+        Assert.Equal(2, job1.Count);
+        Assert.True(locks.IsLocked("srv1"));
+        Assert.True(locks.IsLocked("srv2"));
+
+        // Second job targeting srv1 (busy) and srv3 (free) only acquires srv3.
+        var job2 = locks.TryAcquire(["srv1", "srv3"]);
+        Assert.Single(job2);
+        Assert.True(job2.ContainsKey("srv3"));
+        Assert.Equal(3, locks.LockedCount);
+
+        // Release srv1 from job1, then reacquire it in job3.
+        Assert.True(locks.Release("srv1", job1["srv1"]));
+        var job3 = locks.TryAcquire(["srv1"]);
+        Assert.Single(job3);
+
+        // Stale release from job1 must NOT unlock job3's lock on srv1.
+        Assert.False(locks.Release("srv1", job1["srv1"]));
+        Assert.True(locks.IsLocked("srv1"));
+
+        // Clean up remaining locks.
+        Assert.True(locks.Release("srv1", job3["srv1"]));
+        Assert.True(locks.Release("srv2", job1["srv2"]));
+        Assert.True(locks.Release("srv3", job2["srv3"]));
+        Assert.Equal(0, locks.LockedCount);
+    }
+
     private static void InterlockedMax(ref int target, int value)
     {
         int current;

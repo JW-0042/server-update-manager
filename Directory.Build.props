@@ -6,7 +6,7 @@
     <LangVersion>latest</LangVersion>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <Version>0.3.0</Version>
+    <Version>0.4.2</Version>
     <DebugType Condition="'$(Configuration)' == 'Release'">embedded</DebugType>
     <Product>Server Update Manager</Product>
   </PropertyGroup>

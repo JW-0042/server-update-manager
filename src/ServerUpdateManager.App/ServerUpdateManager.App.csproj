@@ -5,6 +5,7 @@
     <RootNamespace>ServerUpdateManager.App</RootNamespace>
     <AssemblyName>ServerUpdateManager</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <!-- One self-contained exe: the .NET runtime and every library are inside, nothing to install on the admin PC.
@@ -20,6 +21,9 @@
     <PublishReadyToRun>false</PublishReadyToRun>
   </PropertyGroup>
 
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Microsoft.Management.Infrastructure.Runtime.Win" Version="3.0.0" />
