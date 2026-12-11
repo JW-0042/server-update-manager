@@ -49,6 +49,7 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
     public string? IisState { get; set; }
     public bool IisQueried { get; private set; }
     public RebootStatus Reboot { get; set; } = RebootStatus.NotPending;
+    public IReadOnlyList<InstalledUpdateInfo> InstalledUpdates { get; set; } = [];
     public Queue<DateTime> BootTimes { get; } = new();
     private DateTime _lastBoot = new(2026, 12, 1);
     public int FailConnectTimes { get; set; }
@@ -93,6 +94,13 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
         }
         if (UpdateSnapshots.Count > 0) _last = UpdateSnapshots.Dequeue();
         return Task.FromResult(_last);
+    }
+
+    public Task<IReadOnlyList<InstalledUpdateInfo>> GetRecentInstalledUpdatesAsync(int count, CancellationToken ct)
+    {
+        var ordered = InstalledUpdates.OrderByDescending(u => u.InstalledOn ?? DateTime.MinValue);
+        return Task.FromResult<IReadOnlyList<InstalledUpdateInfo>>(
+            (count > 0 ? ordered.Take(count) : ordered).ToList());
     }
 
     public Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct)

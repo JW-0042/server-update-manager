@@ -28,6 +28,7 @@ public sealed partial class AdBrowserViewModel : ObservableObject
 
         // Show the last result at once; a new search refreshes it.
         _all = JsonFile.Load(services.Paths.AdCacheFile, () => new List<AdComputer>());
+        PopulateOusFromResults();
         ApplyFilter();
         if (_all.Count > 0) Status = $"From cache: {_all.Count} devices. Search reloads them from AD.";
     }
@@ -41,6 +42,7 @@ public sealed partial class AdBrowserViewModel : ObservableObject
 
     public ObservableCollection<GroupViewModel> Groups => _main.Groups;
     public ObservableCollection<AdComputer> Results { get; } = new();
+    public ObservableCollection<string> AvailableOus { get; } = new();
     public string HideInactiveLabel => $"Hide inactive (no logon for {_services.Settings.HideInactiveDays}+ days)";
 
     [ObservableProperty] private string _searchBase;
@@ -50,7 +52,7 @@ public sealed partial class AdBrowserViewModel : ObservableObject
     [ObservableProperty] private AdDeviceTypeOption _selectedDeviceType;
     [ObservableProperty] private string _status = "";
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(SearchCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SearchCommand), nameof(LoadOusCommand))]
     private bool _isSearching;
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(AddToGroupCommand))]
@@ -79,6 +81,48 @@ public sealed partial class AdBrowserViewModel : ObservableObject
     private bool CanSearch() => !IsSearching;
 
     [RelayCommand(CanExecute = nameof(CanSearch))]
+    private async Task LoadOus()
+    {
+        IsSearching = true;
+        Status = "Loading OUs from AD…";
+        using var cts = new CancellationTokenSource();
+        _searchCts = cts;
+        try
+        {
+            var ous = await _services.Directory.FindContainersAsync(SelectedDeviceType.Value, cts.Token);
+            SetAvailableOus(ous);
+            Status = $"Loaded {AvailableOus.Count} OUs from AD";
+        }
+        catch (OperationCanceledException)
+        {
+            Status = "Loading OUs canceled.";
+        }
+        catch (Exception ex)
+        {
+            Status = "Error: " + ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_searchCts, cts)) _searchCts = null;
+            IsSearching = false;
+        }
+    }
+
+    private void PopulateOusFromResults() =>
+        SetAvailableOus(_all.Select(c => c.Container)
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
+
+    private void SetAvailableOus(IEnumerable<string> ous)
+    {
+        var current = SearchBase ?? "";
+        AvailableOus.Clear();
+        foreach (var ou in ous) AvailableOus.Add(ou);
+        SearchBase = current;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSearch))]
     private async Task Search()
     {
         IsSearching = true;
@@ -90,9 +134,10 @@ public sealed partial class AdBrowserViewModel : ObservableObject
             // The name filter is applied locally, so one AD query serves every later filter.
             _all = (await _services.Directory.FindServersAsync(SearchBase, null, SelectedDeviceType.Value, cts.Token)).ToList();
             JsonFile.Save(_services.Paths.AdCacheFile, _all);
-            _services.Settings.SearchBase = SearchBase.Trim();
+            _services.Settings.SearchBase = (SearchBase ?? "").Trim();
             _services.Settings.AdDeviceType = SelectedDeviceType.Value;
             _services.SaveSettings();
+            if (AvailableOus.Count == 0) PopulateOusFromResults();
             ApplyFilter();
         }
         catch (OperationCanceledException)

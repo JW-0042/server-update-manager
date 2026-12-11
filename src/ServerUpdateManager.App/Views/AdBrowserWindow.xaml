@@ -7,10 +7,15 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBlock Text="Search in (OU, empty = whole domain):" VerticalAlignment="Center" Margin="0,0,6,0" />
-            <TextBox Grid.Column="1" Text="{Binding SearchBase}" ToolTip="e.g. OU=Servers,DC=corp,DC=example,DC=com" />
-            <Button Grid.Column="2" Content="Search AD" Command="{Binding SearchCommand}" IsDefault="True" Margin="6,0,0,0" />
+            <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding AvailableOus}"
+                      Text="{Binding SearchBase, UpdateSourceTrigger=PropertyChanged}"
+                      ToolTip="Type an OU DN manually (e.g. OU=Servers,DC=corp,DC=example,DC=com) or click Load OUs to pick from a list" />
+            <Button Grid.Column="2" Content="Load OUs" Command="{Binding LoadOusCommand}" Margin="6,0,0,0"
+                    ToolTip="Load all OUs from AD that contain matching devices" />
+            <Button Grid.Column="3" Content="Search AD" Command="{Binding SearchCommand}" IsDefault="True" Margin="6,0,0,0" />
         </Grid>
 
         <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
@@ -33,7 +38,15 @@
             <TextBlock Text="{Binding Status}" VerticalAlignment="Center" Foreground="#555" />
         </DockPanel>
 
-        <DataGrid x:Name="ResultGrid" ItemsSource="{Binding Results}" SelectionMode="Extended" SelectionChanged="OnSelectionChanged">
+        <DataGrid x:Name="ResultGrid" ItemsSource="{Binding Results}" SelectionMode="Extended"
+                  SelectionChanged="OnSelectionChanged" PreviewMouseRightButtonDown="OnResultRightClick">
+            <DataGrid.ContextMenu>
+                <ContextMenu Opened="OnResultContextMenuOpened">
+                    <MenuItem x:Name="CopyCellMenuItem" Header="Copy cell" Click="OnCopyCell" />
+                    <MenuItem x:Name="CopyHostMenuItem" Header="Copy DNS name" Click="OnCopyHost" />
+                    <MenuItem x:Name="CopyRowMenuItem" Header="Copy row" Click="OnCopyRow" />
+                </ContextMenu>
+            </DataGrid.ContextMenu>
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="140" />
                 <DataGridTextColumn Header="DNS name" Binding="{Binding DnsHostName}" Width="220" />

@@ -29,6 +29,9 @@ public interface IServerConnection : IDisposable
     /// <summary>CCM_SoftwareUpdate where ComplianceState = 0 (what Software Center lists).</summary>
     Task<IReadOnlyList<SoftwareUpdateInfo>> GetUpdatesAsync(CancellationToken ct);
 
+    /// <summary>Most recently installed Windows updates (Win32_QuickFixEngineering), newest first.</summary>
+    Task<IReadOnlyList<InstalledUpdateInfo>> GetRecentInstalledUpdatesAsync(int count, CancellationToken ct);
+
     /// <summary>CCM_SoftwareUpdatesManager.InstallUpdates for the given UpdateIDs. Returns the method's return value.</summary>
     Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct);
 

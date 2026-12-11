@@ -11,6 +11,9 @@ public interface IServerDirectory
 
     /// <summary>Enabled computer accounts matching the selected device type.</summary>
     Task<IReadOnlyList<AdComputer>> FindServersAsync(string? searchBase, string? nameFilter, AdDeviceType deviceType, CancellationToken ct);
+
+    /// <summary>Distinct OU/container DNs that contain at least one enabled computer matching the selected device type.</summary>
+    Task<IReadOnlyList<string>> FindContainersAsync(AdDeviceType deviceType, CancellationToken ct);
 }
 
 /// <summary>
@@ -87,6 +90,34 @@ public sealed class AdServerDirectory : IServerDirectory
                     Get(r, "description")));
             }
             return result.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        }, ct);
+
+    public Task<IReadOnlyList<string>> FindContainersAsync(AdDeviceType deviceType, CancellationToken ct) =>
+        Task.Run<IReadOnlyList<string>>(() =>
+        {
+            using var rootDse = Entry("RootDSE");
+            var baseDn = rootDse.Properties["defaultNamingContext"].Value?.ToString()
+                ?? throw new InvalidOperationException("defaultNamingContext not found.");
+
+            using var root = Entry(baseDn);
+            using var searcher = new DirectorySearcher(root, BuildFilter(null, deviceType), ["distinguishedName"], SearchScope.Subtree)
+            {
+                PageSize = 500,
+                ClientTimeout = TimeSpan.FromMinutes(2),
+            };
+
+            var containers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using var found = searcher.FindAll();
+            foreach (SearchResult r in found)
+            {
+                ct.ThrowIfCancellationRequested();
+                var dn = Get(r, "distinguishedName");
+                if (string.IsNullOrEmpty(dn)) continue;
+                var container = AdComputer.ParentContainer(dn);
+                if (!string.IsNullOrWhiteSpace(container))
+                    containers.Add(container);
+            }
+            return containers.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
         }, ct);
 
     internal static string BuildFilter(string? nameFilter, AdDeviceType deviceType = AdDeviceType.Servers)

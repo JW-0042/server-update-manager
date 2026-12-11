@@ -30,20 +30,26 @@ public sealed class ServerOperations
     /// <summary>OS info, ConfigMgr updates and reboot reasons in one pass.</summary>
     public async Task<ServerStatus> ScanAsync(string host, CancellationToken ct)
     {
-        var detectIis = _settings().DetectIis;
+        var settings = _settings();
         using var c = await _remote.ConnectAsync(host, ct).ConfigureAwait(false);
         var os = await c.GetOperatingSystemAsync(ct).ConfigureAwait(false);
         var ccm = await c.GetCcmExecStateAsync(ct).ConfigureAwait(false);
         var updates = ccm is null ? [] : await c.GetUpdatesAsync(ct).ConfigureAwait(false);
         var reboot = await c.GetRebootStatusAsync(ct).ConfigureAwait(false);
+        var checkAnyCve = settings.CheckIis2Bleed || settings.CheckNemesIis || settings.CheckCve2026105519;
+        var allInstalled = await c.GetRecentInstalledUpdatesAsync(checkAnyCve ? 0 : 5, ct).ConfigureAwait(false);
+        var recentInstalled = allInstalled.Take(5).ToList();
+        var cvePatches = checkAnyCve
+            ? CvePatchEvaluator.Evaluate(allInstalled, os, reboot, settings.CheckIis2Bleed, settings.CheckNemesIis, settings.CheckCve2026105519)
+            : null;
         bool? iisInstalled = null;
         string? iisState = null;
-        if (detectIis)
+        if (settings.DetectIis)
         {
             iisState = await c.GetIisStateAsync(ct).ConfigureAwait(false);
             iisInstalled = iisState is not null;
         }
-        return new ServerStatus(c.Transport, os, ccm is not null, updates, reboot, iisInstalled, iisState);
+        return new ServerStatus(c.Transport, os, ccm is not null, updates, reboot, iisInstalled, iisState, recentInstalled, cvePatches);
     }
 
     public async Task<RebootCheckResult> GetRebootStatusAsync(string host, CancellationToken ct)

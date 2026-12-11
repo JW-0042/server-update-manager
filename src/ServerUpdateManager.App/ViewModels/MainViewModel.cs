@@ -38,6 +38,9 @@ public sealed partial class MainViewModel : ObservableObject
 
         _maxParallel = services.Settings.MaxParallel;
         _detectIis = services.Settings.DetectIis;
+        _checkIis2Bleed = services.Settings.CheckIis2Bleed;
+        _checkNemesIis = services.Settings.CheckNemesIis;
+        _checkCve2026105519 = services.Settings.CheckCve2026105519;
         _showGroups = services.Settings.ShowGroups;
         services.Log.LineWritten += line => Application.Current?.Dispatcher.BeginInvoke(() =>
         {
@@ -58,6 +61,9 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private int _maxParallel;
     [ObservableProperty] private bool _stopOnError;
     [ObservableProperty] private bool _detectIis;
+    [ObservableProperty] private bool _checkIis2Bleed;
+    [ObservableProperty] private bool _checkNemesIis;
+    [ObservableProperty] private bool _checkCve2026105519;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ToggleGroupsLabel))]
     private bool _showGroups = true;
@@ -83,6 +89,24 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnDetectIisChanged(bool value)
     {
         _services.Settings.DetectIis = value;
+        _services.SaveSettings();
+    }
+
+    partial void OnCheckIis2BleedChanged(bool value)
+    {
+        _services.Settings.CheckIis2Bleed = value;
+        _services.SaveSettings();
+    }
+
+    partial void OnCheckNemesIisChanged(bool value)
+    {
+        _services.Settings.CheckNemesIis = value;
+        _services.SaveSettings();
+    }
+
+    partial void OnCheckCve2026105519Changed(bool value)
+    {
+        _services.Settings.CheckCve2026105519 = value;
         _services.SaveSettings();
     }
 
@@ -484,9 +508,11 @@ public sealed partial class MainViewModel : ObservableObject
         var path = Dialogs.PickSaveFile($"servers-{DateTime.Now:yyyyMMdd-HHmm}.csv", "CSV (*.csv)|*.csv");
         if (path is null) return;
         static string Q(object? v) => "\"" + (v?.ToString() ?? "").Replace("\"", "\"\"") + "\"";
-        var lines = new List<string> { "Server;WinRM;OS;IIS;Last boot;Updates;Pending restart;Job;Message" };
+        var lines = new List<string> { "Server;WinRM;OS;IIS;IIS2Bleed;NemesIIS;CVE-2026-105519;Last boot;Updates;Pending restart;Job;Message" };
         lines.AddRange(Servers.Select(s => string.Join(";",
-            Q(s.Host), Q(s.Connection), Q(s.OperatingSystem), Q(s.IisText), Q(s.LastBoot), Q(s.UpdateCount), Q(s.RebootText), Q(s.JobState), Q(s.Message))));
+            Q(s.Host), Q(s.Connection), Q(s.OperatingSystem), Q(s.IisText),
+            Q(s.Iis2BleedText), Q(s.NemesIisText), Q(s.Cve2026105519Text),
+            Q(s.LastBoot), Q(s.UpdateCount), Q(s.RebootText), Q(s.JobState), Q(s.Message))));
         System.IO.File.WriteAllLines(path, lines, new System.Text.UTF8Encoding(true));
     }
 

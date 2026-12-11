@@ -26,6 +26,9 @@ public sealed partial class ServerRowViewModel : ObservableObject
     [ObservableProperty] private string _rebootText = "";
     [ObservableProperty] private bool _rebootPending;
     [ObservableProperty] private string _iisText = "";
+    [ObservableProperty] private string _iis2BleedText = "";
+    [ObservableProperty] private string _nemesIisText = "";
+    [ObservableProperty] private string _cve2026105519Text = "";
     [ObservableProperty] private string _jobState = "";
     [ObservableProperty] private string _message = "";
     [ObservableProperty] private int _progress;
@@ -38,6 +41,7 @@ public sealed partial class ServerRowViewModel : ObservableObject
     [ObservableProperty] private bool _isLocked;
     [ObservableProperty] private ServerHealth _health;
     [ObservableProperty] private IReadOnlyList<SoftwareUpdateInfo> _updates = [];
+    [ObservableProperty] private IReadOnlyList<InstalledUpdateInfo> _recentInstalledUpdates = [];
     [ObservableProperty] private RebootStatus? _reboot;
 
     public bool IsIndeterminate => IsBusy && !HasProgress;
@@ -49,6 +53,7 @@ public sealed partial class ServerRowViewModel : ObservableObject
         LastBoot = s.OperatingSystem.LastBootUpTime;
         LastScan = DateTime.Now;
         Updates = s.Updates;
+        RecentInstalledUpdates = s.RecentInstalledUpdates ?? [];
         UpdateCount = s.ConfigMgrClientPresent ? s.Updates.Count(u => !u.EvaluationState.NeedsReboot()) : null;
         IisText = s.IisInstalled switch
         {
@@ -56,6 +61,9 @@ public sealed partial class ServerRowViewModel : ObservableObject
             false => "No",
             true => string.IsNullOrEmpty(s.IisServiceState) ? "Yes" : $"Yes ({s.IisServiceState})",
         };
+        Iis2BleedText = YesNo(s.CvePatches?.Iis2BleedPatched);
+        NemesIisText = YesNo(s.CvePatches?.NemesIisPatched);
+        Cve2026105519Text = YesNo(s.CvePatches?.Cve2026105519Patched);
         ApplyReboot(s.Reboot);
         if (!s.ConfigMgrClientPresent) Message = "ConfigMgr client is not installed";
         UpdateHealth();
@@ -76,6 +84,13 @@ public sealed partial class ServerRowViewModel : ObservableObject
         Message = message;
         Health = ServerHealth.Error;
     }
+
+    private static string YesNo(bool? value) => value switch
+    {
+        true => "Yes",
+        false => "No",
+        null => "",
+    };
 
     public void UpdateHealth()
     {

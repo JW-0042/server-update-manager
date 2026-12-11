@@ -197,6 +197,23 @@ internal sealed class CimServerConnection : IServerConnection
     private List<CimInstance> QueryUpdates(CancellationToken ct) =>
         Query(ClientSdk, "SELECT * FROM CCM_SoftwareUpdate WHERE ComplianceState = 0", ct);
 
+    public Task<IReadOnlyList<InstalledUpdateInfo>> GetRecentInstalledUpdatesAsync(int count, CancellationToken ct) =>
+        Run<IReadOnlyList<InstalledUpdateInfo>>(() =>
+        {
+            var list = Query(Cimv2, "SELECT HotFixID, Description, InstalledOn FROM Win32_QuickFixEngineering", ct);
+            try
+            {
+                var ordered = list.Select(h => new InstalledUpdateInfo(
+                        Cim.Str(h, "HotFixID"),
+                        Cim.Str(h, "Description"),
+                        Cim.ParseHotFixDate(h.CimInstanceProperties["InstalledOn"]?.Value)))
+                    .OrderByDescending(h => h.InstalledOn ?? DateTime.MinValue)
+                    .ThenByDescending(h => h.HotFixId, StringComparer.OrdinalIgnoreCase);
+                return (count > 0 ? ordered.Take(count) : ordered).ToList();
+            }
+            finally { list.ForEach(i => i.Dispose()); }
+        }, ct);
+
     public Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct) => Run(() =>
     {
         var wanted = new HashSet<string>(updateIds, StringComparer.OrdinalIgnoreCase);
@@ -419,6 +436,39 @@ internal static class Cim
         DateTime d when d.Year > 1971 => d.ToLocalTime(),
         _ => null,
     };
+
+    /// <summary>
+    /// Parses Win32_QuickFixEngineering.InstalledOn, which is usually a US date string ("M/d/yyyy"),
+    /// occasionally an ISO date or a 16-hex-digit FILETIME string.
+    /// </summary>
+    public static DateTime? ParseHotFixDate(object? v)
+    {
+        if (v is DateTime d) return d.Year > 1971 ? d.ToLocalTime() : null;
+        var s = v?.ToString()?.Trim();
+        if (string.IsNullOrEmpty(s)) return null;
+
+        if (s.Length == 16 && long.TryParse(s, System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture, out var ft) && ft > 0)
+        {
+            try { return DateTime.FromFileTimeUtc(ft).ToLocalTime(); }
+            catch (ArgumentOutOfRangeException) { /* fall through */ }
+        }
+
+        string[] formats = ["M/d/yyyy", "MM/dd/yyyy", "yyyy-MM-dd", "M/d/yyyy h:mm:ss tt"];
+        if (DateTime.TryParseExact(s, formats, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var exact))
+            return exact;
+
+        if (DateTime.TryParse(s, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var inv))
+            return inv;
+
+        if (DateTime.TryParse(s, System.Globalization.CultureInfo.CurrentCulture,
+                System.Globalization.DateTimeStyles.None, out var cur))
+            return cur;
+
+        return null;
+    }
 }
 
 internal static class CimErrors

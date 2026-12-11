@@ -323,6 +323,93 @@ public class ServerOperationsTests
     }
 
     [Fact]
+    public async Task Scan_evaluates_selected_cve_patches_and_requires_reboot_for_105519()
+    {
+        var s = new FakeServer
+        {
+            InstalledUpdates =
+            [
+                new("KB5133464", "Security Update", new DateTime(2026, 12, 8)), // Dec 8 Server 2022 OS (IIS2Bleed)
+                new("KB5139776", "Security Update", new DateTime(2026, 12, 8)), // Dec 8 Server 2022 .NET (NemesIIS)
+                new("KB5143584", "Security Update", new DateTime(2026, 12, 10)), // Dec 10 Server 2022 OOB (CVE-2026-105519)
+            ],
+            Reboot = new RebootStatus(true, false, null, false, false, false), // Reboot still pending!
+        };
+        s.BootTimes.Enqueue(new DateTime(2026, 12, 1)); // Booted before Dec 10 install
+
+        var ops = new ServerOperations(s, () => new AppSettings
+        {
+            CheckIis2Bleed = true,
+            CheckNemesIis = true,
+            CheckCve2026105519 = true,
+        }, new InstantTimeProvider());
+
+        var beforeReboot = await ops.ScanAsync(s.Host, CancellationToken.None);
+        Assert.True(beforeReboot.CvePatches!.Iis2BleedPatched);
+        Assert.True(beforeReboot.CvePatches.NemesIisPatched);
+        Assert.False(beforeReboot.CvePatches.Cve2026105519Patched); // Not rebooted yet!
+
+        // After restart: no pending reboot and LastBootUpTime >= Dec 10
+        s.Reboot = RebootStatus.NotPending;
+        s.BootTimes.Enqueue(new DateTime(2026, 12, 10, 22, 0, 0));
+
+        var afterReboot = await ops.ScanAsync(s.Host, CancellationToken.None);
+        Assert.True(afterReboot.CvePatches!.Iis2BleedPatched);
+        Assert.True(afterReboot.CvePatches.NemesIisPatched);
+        Assert.True(afterReboot.CvePatches.Cve2026105519Patched);
+    }
+
+    [Fact]
+    public void CvePatchEvaluator_dec10_oob_also_satisfies_iis2bleed_and_unpatched_returns_false()
+    {
+        var os = new OperatingSystemInfo("Windows Server 2022", "10.0.20348", new DateTime(2026, 12, 11));
+        var res = CvePatchEvaluator.Evaluate(
+            [new("KB5143584", "Security Update", new DateTime(2026, 12, 10))],
+            os, RebootStatus.NotPending,
+            checkIis2Bleed: true, checkNemesIis: true, checkCve2026105519: true);
+
+        Assert.True(res.Iis2BleedPatched);    // Dec 10 OOB supersedes Dec 8 OS update
+        Assert.False(res.NemesIisPatched);    // .NET Framework update still missing
+        Assert.True(res.Cve2026105519Patched);
+    }
+
+    [Fact]
+    public async Task Scan_returns_last_5_installed_updates()
+    {
+        var s = new FakeServer
+        {
+            InstalledUpdates =
+            [
+                new("KB1", "Update", new DateTime(2026, 1, 10)),
+                new("KB2", "Security Update", new DateTime(2026, 6, 15)),
+                new("KB3", "Security Update", new DateTime(2026, 12, 1)),
+                new("KB4", "Update", new DateTime(2026, 9, 20)),
+                new("KB5", "Security Update", new DateTime(2026, 11, 12)),
+                new("KB6", "Security Update", new DateTime(2026, 10, 5)),
+            ],
+        };
+
+        var status = await Ops(s).ScanAsync(s.Host, CancellationToken.None);
+
+        Assert.NotNull(status.RecentInstalledUpdates);
+        Assert.Equal(5, status.RecentInstalledUpdates!.Count);
+        Assert.Equal(["KB3", "KB5", "KB6", "KB4", "KB2"], status.RecentInstalledUpdates.Select(u => u.HotFixId));
+    }
+
+    [Fact]
+    public void ParseHotFixDate_handles_us_iso_filetime_and_empty()
+    {
+        Assert.Equal(new DateTime(2026, 12, 11), Cim.ParseHotFixDate("12/11/2026"));
+        Assert.Equal(new DateTime(2026, 5, 4), Cim.ParseHotFixDate("5/4/2026"));
+        Assert.Equal(new DateTime(2026, 11, 20), Cim.ParseHotFixDate("2026-11-20"));
+        var expectedUtc = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        var hex = expectedUtc.ToFileTimeUtc().ToString("x16");
+        Assert.Equal(expectedUtc.ToLocalTime(), Cim.ParseHotFixDate(hex));
+        Assert.Null(Cim.ParseHotFixDate(""));
+        Assert.Null(Cim.ParseHotFixDate(null));
+    }
+
+    [Fact]
     public async Task Scan_detects_iis_when_enabled()
     {
         var s = new FakeServer { IisState = "Running" };
@@ -381,6 +468,8 @@ public class ServerOperationsTests
             }
             return inner.GetUpdatesAsync(ct);
         }
+        public Task<IReadOnlyList<InstalledUpdateInfo>> GetRecentInstalledUpdatesAsync(int count, CancellationToken ct) =>
+            inner.GetRecentInstalledUpdatesAsync(count, ct);
         public Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct) => inner.InstallUpdatesAsync(updateIds, ct);
         public Task<RebootStatus> GetRebootStatusAsync(CancellationToken ct) => inner.GetRebootStatusAsync(ct);
         public Task RestartAsync(string comment, CancellationToken ct) => inner.RestartAsync(comment, ct);

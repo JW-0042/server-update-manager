@@ -50,6 +50,9 @@ public sealed class AppSettings
     public int InstallPollSeconds { get; set; } = 20;
     public int HideInactiveDays { get; set; } = 90;
     public bool DetectIis { get; set; }
+    public bool CheckIis2Bleed { get; set; }
+    public bool CheckNemesIis { get; set; }
+    public bool CheckCve2026105519 { get; set; }
     public bool ShowGroups { get; set; } = true;
     public AdDeviceType AdDeviceType { get; set; } = AdDeviceType.Servers;
 }

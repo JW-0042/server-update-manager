@@ -92,18 +92,39 @@
                         <Button Content="Select pending restart" Command="{Binding SelectPendingRebootCommand}" />
                         <Button Content="Remove from group" Command="{Binding RemoveFromGroupCommand}" />
                     </WrapPanel>
+                    <WrapPanel Margin="0,0,0,6">
+                        <TextBlock Text="Patch checks:" VerticalAlignment="Center" Foreground="#555" Margin="0,0,8,0" />
+                        <CheckBox Content="IIS2Bleed (CVE-2026-145705)" IsChecked="{Binding CheckIis2Bleed}" VerticalAlignment="Center" Margin="0,0,12,0"
+                                  ToolTip="Check for Dec 8, 2026 Windows update (or Dec 10 OOB) fixing IIS2Bleed" />
+                        <CheckBox Content="NemesIIS (CVE-2026-142748)" IsChecked="{Binding CheckNemesIis}" VerticalAlignment="Center" Margin="0,0,12,0"
+                                  ToolTip="Check for Dec 8, 2026 .NET Framework update fixing NemesIIS" />
+                        <CheckBox Content="CVE-2026-105519" IsChecked="{Binding CheckCve2026105519}" VerticalAlignment="Center" Margin="0,0,12,0"
+                                  ToolTip="Check for Dec 10, 2026 out-of-band Windows update AND completed restart" />
+                    </WrapPanel>
                     <TextBlock Text="{Binding TargetDescription}" Foreground="#555" Margin="0,0,0,4"
                                ToolTip="With nothing selected, the action applies to all available (not busy) servers of the selected groups." />
                 </StackPanel>
 
                 <DataGrid x:Name="ServerGrid" ItemsSource="{Binding Servers}" SelectionMode="Extended"
                           RowStyle="{StaticResource RowStyle}" SelectionChanged="OnServerSelectionChanged"
-                          MouseDoubleClick="OnServerDoubleClick">
+                          MouseDoubleClick="OnServerDoubleClick" PreviewMouseRightButtonDown="OnServerRightClick">
+                    <DataGrid.ContextMenu>
+                        <ContextMenu Opened="OnServerContextMenuOpened">
+                            <MenuItem x:Name="CopyCellMenuItem" Header="Copy cell" Click="OnCopyCell" />
+                            <MenuItem x:Name="CopyHostMenuItem" Header="Copy server name" Click="OnCopyHost" />
+                            <MenuItem x:Name="CopyRowMenuItem" Header="Copy row" Click="OnCopyRow" />
+                            <Separator />
+                            <MenuItem x:Name="ShowDetailMenuItem" Header="Server details…" Click="OnContextShowDetail" />
+                        </ContextMenu>
+                    </DataGrid.ContextMenu>
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Server" Binding="{Binding Host}" Width="200" />
                         <DataGridTextColumn Header="WinRM" Binding="{Binding Connection}" Width="60" />
                         <DataGridTextColumn Header="OS" Binding="{Binding OperatingSystem}" Width="170" />
                         <DataGridTextColumn Header="IIS" Binding="{Binding IisText}" Width="95" />
+                        <DataGridTextColumn x:Name="Iis2BleedColumn" Header="IIS2Bleed" Binding="{Binding Iis2BleedText}" Width="75" Visibility="Collapsed" />
+                        <DataGridTextColumn x:Name="NemesIisColumn" Header="NemesIIS" Binding="{Binding NemesIisText}" Width="75" Visibility="Collapsed" />
+                        <DataGridTextColumn x:Name="Cve2026105519Column" Header="CVE-2026-105519" Binding="{Binding Cve2026105519Text}" Width="110" Visibility="Collapsed" />
                         <DataGridTextColumn Header="Updates" Binding="{Binding UpdateCount}" Width="60" />
                         <DataGridTextColumn Header="Pending restart" Binding="{Binding RebootText}" Width="150" />
                         <DataGridTextColumn Header="Last boot" Binding="{Binding LastBoot, StringFormat=g}" Width="120" />

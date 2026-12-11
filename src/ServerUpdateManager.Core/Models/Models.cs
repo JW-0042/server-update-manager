@@ -137,6 +137,9 @@ public sealed record RebootStatus(
 
 public sealed record OperatingSystemInfo(string Caption, string Version, DateTime LastBootUpTime);
 
+/// <summary>An installed Windows hotfix/update from Win32_QuickFixEngineering.</summary>
+public sealed record InstalledUpdateInfo(string HotFixId, string Description, DateTime? InstalledOn);
+
 /// <summary>Device filter for Active Directory search.</summary>
 public enum AdDeviceType
 {
@@ -144,6 +147,12 @@ public enum AdDeviceType
     Workstations,
     All,
 }
+
+/// <summary>Patch compliance results for specific tracked CVEs (null = check disabled).</summary>
+public sealed record CvePatchStatus(
+    bool? Iis2BleedPatched = null,
+    bool? NemesIisPatched = null,
+    bool? Cve2026105519Patched = null);
 
 /// <summary>Result of a status scan of one server.</summary>
 public sealed record ServerStatus(
@@ -153,7 +162,9 @@ public sealed record ServerStatus(
     IReadOnlyList<SoftwareUpdateInfo> Updates,
     RebootStatus Reboot,
     bool? IisInstalled = null,
-    string? IisServiceState = null);
+    string? IisServiceState = null,
+    IReadOnlyList<InstalledUpdateInfo>? RecentInstalledUpdates = null,
+    CvePatchStatus? CvePatches = null);
 
 /// <summary>A computer account found in Active Directory.</summary>
 public sealed record AdComputer(
@@ -166,17 +177,16 @@ public sealed record AdComputer(
     string Description)
 {
     /// <summary>The OU part of the distinguished name.</summary>
-    public string Container
+    public string Container => ParentContainer(DistinguishedName);
+
+    public static string ParentContainer(string distinguishedName)
     {
-        get
+        for (var i = 0; i < distinguishedName.Length; i++)
         {
-            for (var i = 0; i < DistinguishedName.Length; i++)
-            {
-                if (DistinguishedName[i] == '\\') { i++; continue; }
-                if (DistinguishedName[i] == ',') return DistinguishedName[(i + 1)..];
-            }
-            return DistinguishedName;
+            if (distinguishedName[i] == '\\') { i++; continue; }
+            if (distinguishedName[i] == ',') return distinguishedName[(i + 1)..];
         }
+        return distinguishedName;
     }
 
     public string HostName => string.IsNullOrWhiteSpace(DnsHostName) ? Name : DnsHostName;
