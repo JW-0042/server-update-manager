@@ -37,7 +37,7 @@ Pri prvom spustení sa .exe rozbalí do `%TEMP%\.net\ServerUpdateManager\` (CIM 
 
 Hotový `ServerUpdateManager.exe` a `Sign-Tool.ps1` sú v [Releases](https://github.com/JW-0042/server-update-manager/releases/latest), stiahnuť sa dajú aj bez prihlásenia na GitHub. Build v release je nepodpísaný, podpíšte ho podľa časti Podpísanie.
 
-Nový release vznikne pushnutím tagu `v*` (napr. `git tag v0.1.0 && git push origin v0.1.0`).
+Nový release: na GitHube Releases → *Draft a new release* → nový tag `v0.1.0` na `main` → *Publish release*. Build potom do pár minút pripojí .exe a `Sign-Tool.ps1`. Funguje aj pushnutie tagu `v*` z príkazového riadku.
 
 ## Build
 

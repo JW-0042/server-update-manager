@@ -6,6 +6,8 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -41,14 +43,22 @@ jobs:
           path: publish/
           retention-days: 30
 
-      # On a v* tag: publish a GitHub Release. Its assets can be downloaded without signing in.
-      - name: Publish release
+      # On a v* tag or a release published in the GitHub UI: attach the exe and the signing script to the
+      # release. Release assets of a public repository can be downloaded without signing in.
+      - name: Publish release assets
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = '${{ github.ref_name }}'
-          $notes = "Nepodpísaný build z commitu ${{ github.sha }}. Podpíšte ho cez Sign-Tool.ps1 na PC s certifikátom."
-          gh release create $tag publish/ServerUpdateManager.exe publish/Sign-Tool.ps1 publish/README.md `
-            --repo '${{ github.repository }}' --title "Server Update Manager $tag" --notes $notes
+          $repo = '${{ github.repository }}'
+          $files = 'publish/ServerUpdateManager.exe', 'publish/Sign-Tool.ps1', 'publish/README.md'
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @files --repo $repo --clobber
+          } else {
+            $notes = "Nepodpísaný build z commitu ${{ github.sha }}. Podpíšte ho cez Sign-Tool.ps1 na PC s certifikátom."
+            gh release create $tag @files --repo $repo --title "Server Update Manager $tag" --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
