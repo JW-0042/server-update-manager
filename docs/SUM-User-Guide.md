@@ -1,6 +1,6 @@
 # Server Update Manager (SUM) — User Guide
 
-Server Update Manager (SUM) is a Windows desktop tool for administrators to check Software Center (Configuration Manager) updates, detect IIS servers, install updates without forcing immediate restarts, verify pending reboots, and orchestrate restarts across servers and workstations over WinRM.
+Server Update Manager (SUM) is a Windows desktop tool for administrators to check Software Center (Configuration Manager) updates, detect IIS servers, verify patch compliance for critical CVEs, install updates without forcing immediate restarts, check pending reboots, and orchestrate restarts across servers and workstations over WinRM.
 
 ---
 
@@ -32,9 +32,9 @@ When SUM opens, enter the domain credentials used to query Active Directory and 
 
 ---
 
-## 3. Main Window & Workspace Layout
+## 3. Main Window, Columns & Right-Click Copy
 
-The main window combines the **Groups** sidebar on the left, the **Servers** workspace and action toolbar on the right, and the live **Job summary & Log** pane at the bottom:
+The main window combines the collapsible **Groups** sidebar on the left, the **Servers** workspace and action/patch-check toolbars on the right, and the live **Job summary & Log** pane at the bottom:
 
 ![Main window](images/02-main-window.png)
 
@@ -42,13 +42,17 @@ The main window combines the **Groups** sidebar on the left, the **Servers** wor
 - **Top bar:**
   - **Hide groups / Show groups:** Collapses the Groups sidebar so the servers table uses the full width of your display.
   - **AD browser…:** Opens the Active Directory search window.
-  - **Export CSV:** Saves the current server table (including IIS status, boot time, updates, and messages) to a CSV file.
+  - **Export CSV:** Saves the current server table (including IIS status, CVE patch checks, uptime, last update date, boot time, updates, and messages) to a CSV file.
   - **Log folder:** Opens `%LOCALAPPDATA%\ServerUpdateManager\logs\` in File Explorer.
 - **Groups panel (left):**
   - Groups are stored locally in `%APPDATA%\ServerUpdateManager\groups.json` (nothing changes in AD).
   - Use **New**, **Rename**, **Delete**, **+ Servers** (paste FQDNs separated by commas, spaces, or newlines), **Import**, and **Export**.
   - Hold `Ctrl` or `Shift` to select multiple groups and act on all their servers together.
   - Use **Remove from group** in the server toolbar to remove selected servers from a single selected group.
+- **Server table columns:**
+  - Shows **Server**, **WinRM**, **OS**, **IIS**, optional CVE compliance columns (**IIS2Bleed**, **NemesIIS**, **CVE-2026-105519**), **Updates**, **Last update** (most recent installed update date), **Pending restart**, **Last boot**, **Uptime** (sortable duration, e.g. `21d 20h 23m`), **Job**, **Progress**, and **Message**.
+- **Right-click context menu:**
+  - Right-click any cell in the server table to **Copy cell**, **Copy server name**, **Copy row** (tab-separated), or open **Server details…**.
 
 ---
 
@@ -58,18 +62,19 @@ Click **AD browser…** to discover computers in Active Directory without RSAT:
 
 ![AD browser](images/03-ad-browser.png)
 
-1. **Search in (OU):** Leave blank to search the whole domain, or specify an OU distinguished name (e.g. `OU=Servers,DC=corp,DC=example,DC=com`).
+1. **Search in (OU):** Leave blank to search the whole domain, type an OU distinguished name manually (e.g. `OU=Servers,DC=corp,DC=example,DC=com`), or click **Load OUs** to populate the dropdown on demand with all OUs containing matching devices.
 2. **Type:** Choose which enabled computer accounts to search and display:
    - **Servers** — computers whose OS contains `Server`.
    - **Windows 10 / 11** — Windows 10 and Windows 11 workstations.
    - **All devices** — all enabled computer accounts.
-3. Click **Search AD**. Results are cached locally so filtering is instant.
+3. Click **Search AD** (click **Cancel** anytime to stop a running AD query). Results are cached locally so filtering is instant.
 4. Narrow results locally with **Name** (substring or wildcard like `sql*`), **OS** (e.g. `2022`), and **Hide inactive** (90+ days without logon).
-5. Select rows (`Ctrl` / `Shift`) and click **Add selected** (into the chosen **Group**) or **New group from selection…**.
+5. Right-click any cell in the results table to **Copy cell**, **Copy DNS name**, or **Copy row**.
+6. Select rows (`Ctrl` / `Shift`) and click **Add selected** (into the chosen **Group**) or **New group from selection…**.
 
 ---
 
-## 5. Running Actions & Per-Server Concurrent Jobs
+## 5. Running Actions, Patch Checks & Per-Server Concurrent Jobs
 
 ### Target selection & per-server locking
 - **With rows selected:** Actions apply only to the selected servers.
@@ -79,47 +84,53 @@ Click **AD browser…** to discover computers in Active Directory without RSAT:
 ### Available actions
 | Action | What it does |
 | --- | --- |
-| **Check status** | Queries OS version, last boot time, ConfigMgr updates, pending reboot status, and (when **Detect IIS** is checked) IIS (`W3SVC`) status. |
+| **Check status** | Queries OS version, last boot, uptime, last 5 installed updates & latest update date, ConfigMgr updates, pending reboot status, optional IIS (`W3SVC`) status, and selected CVE patch checks. |
 | **Install updates** | Installs all updates offered in Software Center immediately, even outside maintenance windows, **without restarting**. Displays live percentage progress. |
 | **Check restart** | Checks pending reboot flags from ConfigMgr, CBS, and Windows Update. `PendingFileRenameOperations` is shown in details for information only. |
 | **Restart** | Triggers a planned forced restart (`Win32ShutdownTracker`) with an audit comment, then waits until `LastBootUpTime` advances and `CcmExec` is `Running`. |
 | **SCCM scan** | Triggers Software Updates Scan (`0113`) and Deployment Evaluation (`0108`) cycles. Wait a few minutes, then run **Check status**. |
 | **Cancel job** | Cancels **only the selected busy servers**, or **all** running jobs when no busy servers are selected. |
 
-### Execution options & row colors
-- **In parallel, at most N (1–50):** Runs up to `N` servers at once.
-- **One by one:** Runs sequentially — the next server starts only after the previous one completes (recommended for clusters and HA farms).
+### Patch checks & execution options
+- **Patch checks:** Check any of the following to display a dedicated **Yes / No** compliance column during **Check status**:
+  - **IIS2Bleed (CVE-2026-145705):** Checks for the Dec 8, 2026 Windows cumulative update (or superseding Dec 10 OOB update).
+  - **NemesIIS (CVE-2026-142748):** Checks for the Dec 8, 2026 .NET Framework cumulative update.
+  - **CVE-2026-105519:** Checks for the Dec 10, 2026 out-of-band Windows update **and** a completed restart (Hotpatch-aware). Shows `No` until the server has rebooted.
+- **In parallel, at most N (1–50):** Runs up to `N` servers at once. **One by one:** Runs sequentially (recommended for clusters and HA farms).
 - **Stop at first error:** Skips remaining queued servers in the job if any server fails.
 - **Detect IIS:** Checks the `W3SVC` service during **Check status** and populates the **IIS** column (`No`, `Yes (Running)`, `Yes (Stopped)`).
 - **Select pending restart:** Selects all rows currently waiting for a reboot.
 - **Row colors:** **Green** = Ok, **Orange** = Attention (updates available or restart pending), **Red** = Error.
 
-### Server Details window
-Double-click any server row in the grid to inspect its full OS/WinRM/IIS details, pending reboot reasons, ConfigMgr reboot deadline, and the complete list of Software Center updates:
+---
+
+## 6. Inspecting a Server (Server Details)
+
+Double-click any server row (or right-click → **Server details…**) to open **Server Details**, showing OS/WinRM/IIS/boot info, pending reboot reason badges, ConfigMgr reboot deadline, all pending **Software Center updates**, and the **Last 5 installed updates** with their installation dates:
 
 ![Server details](images/04-server-detail.png)
 
 ---
 
-## 6. Recommended Workflow: Rapid IIS Patching (IIS2Bleed & NemesIIS)
+## 7. Playbook: Rapid IIS & CVE Remediation
 
-SUM is ideal for quickly identifying IIS servers and rolling out urgent patches such as **IIS2Bleed (CVE-2026-145705)** and **NemesIIS (CVE-2026-142748)**:
+Recommended workflow to quickly locate IIS servers and verify/remediate **IIS2Bleed (CVE-2026-145705)**, **NemesIIS (CVE-2026-142748)**, and **CVE-2026-105519**:
 
-1. **Discover:** Open **AD browser…**, set **Type** to `Servers`, click **Search AD**, and add your servers to a group.
-2. **Detect IIS & scan:** Check **Detect IIS** and run **Check status** in parallel (e.g. 10–20 at a time).
-3. **Prioritize IIS servers:** Click the **IIS** column header to sort and group all `Yes (Running)` / `Yes (Stopped)` servers. Run **SCCM scan** first if deployments were just pushed.
-4. **Install without reboot:** Select the IIS servers and click **Install updates** in parallel. Because SUM locks per server, you can run separate jobs on remaining servers at the same time.
-5. **Controlled restarts:** Click **Select pending restart** (or select your IIS nodes), switch to **One by one** with **Stop at first error**, and click **Restart**.
-6. **Verify & export:** SUM refreshes each server once online. Click **Export CSV** for an audit report.
+1. **Discover:** Open **AD browser…**, click **Load OUs** to pick an OU (or search the whole domain), set **Type** to `Servers`, click **Search AD**, and add your servers to a group.
+2. **Detect IIS & check compliance:** Check **Detect IIS** and all three **Patch checks**, then run **Check status** in parallel (e.g. 10–20 at a time).
+3. **Prioritize unpatched IIS servers:** Sort by **IIS** or any CVE column (`No`) to immediately see which IIS servers are still unpatched. Run **SCCM scan** first if deployments were just released.
+4. **Install without reboot:** Select unpatched servers and click **Install updates** in parallel. Because SUM locks per server, you can run separate jobs on remaining servers at the same time.
+5. **Controlled restarts:** Click **Select pending restart**, switch to **One by one** with **Stop at first error**, and click **Restart**.
+6. **Verify & export:** SUM refreshes each server automatically once online (verifying `CVE-2026-105519` flips to `Yes` after reboot). Click **Export CSV** for an audit report.
 
 ---
 
-## 7. Files, Logs & Troubleshooting
+## 8. Files, Logs & Troubleshooting
 
 | Path | Purpose |
 | --- | --- |
 | `%APPDATA%\ServerUpdateManager\groups.json` | Saved server groups. |
-| `%APPDATA%\ServerUpdateManager\settings.json` | Saved preferences and timeouts (`ConnectTimeoutSeconds`, `InstallTimeoutMinutes`, `RebootTimeoutMinutes`, `HideInactiveDays`). |
+| `%APPDATA%\ServerUpdateManager\settings.json` | Saved UI options and timeouts (`ConnectTimeoutSeconds`, `InstallTimeoutMinutes`, `RebootTimeoutMinutes`, `HideInactiveDays`). |
 | `%LOCALAPPDATA%\ServerUpdateManager\logs\YYYY-MM-DD.log` | Daily tab-separated audit log. |
 
 | Error / Symptom | Likely Cause & Resolution |

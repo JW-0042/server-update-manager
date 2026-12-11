@@ -134,7 +134,15 @@ public partial class MainWindow : Window
         if (Vm.CheckIis2Bleed) fields.Add(r.Iis2BleedText);
         if (Vm.CheckNemesIis) fields.Add(r.NemesIisText);
         if (Vm.CheckCve2026105519) fields.Add(r.Cve2026105519Text);
-        fields.AddRange([r.UpdateCount?.ToString() ?? "", r.RebootText, r.LastBoot?.ToString("g") ?? "", r.JobState, r.Message]);
+        fields.AddRange([
+            r.UpdateCount?.ToString() ?? "",
+            r.LastUpdateInstalled?.ToString("d") ?? "",
+            r.RebootText,
+            r.LastBoot?.ToString("g") ?? "",
+            r.UptimeText,
+            r.JobState,
+            r.Message,
+        ]);
         CopyToClipboard(string.Join("\t", fields));
     }
 

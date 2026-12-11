@@ -21,6 +21,9 @@ public sealed partial class ServerRowViewModel : ObservableObject
     [ObservableProperty] private string _connection = "";
     [ObservableProperty] private string _operatingSystem = "";
     [ObservableProperty] private DateTime? _lastBoot;
+    [ObservableProperty] private TimeSpan? _uptime;
+    [ObservableProperty] private string _uptimeText = "";
+    [ObservableProperty] private DateTime? _lastUpdateInstalled;
     [ObservableProperty] private DateTime? _lastScan;
     [ObservableProperty] private int? _updateCount;
     [ObservableProperty] private string _rebootText = "";
@@ -50,10 +53,17 @@ public sealed partial class ServerRowViewModel : ObservableObject
     {
         Connection = s.Transport == WinRmTransport.Https ? "HTTPS" : "HTTP";
         OperatingSystem = s.OperatingSystem.Caption.Replace("Microsoft ", "");
-        LastBoot = s.OperatingSystem.LastBootUpTime;
+        LastBoot = s.OperatingSystem.LastBootUpTime > DateTime.MinValue ? s.OperatingSystem.LastBootUpTime : null;
+        Uptime = LastBoot is { } boot ? MaxZero(DateTime.Now - boot) : null;
+        UptimeText = FormatUptime(Uptime);
         LastScan = DateTime.Now;
         Updates = s.Updates;
         RecentInstalledUpdates = s.RecentInstalledUpdates ?? [];
+        LastUpdateInstalled = RecentInstalledUpdates
+            .Where(u => u.InstalledOn.HasValue)
+            .Select(u => u.InstalledOn)
+            .DefaultIfEmpty()
+            .Max();
         UpdateCount = s.ConfigMgrClientPresent ? s.Updates.Count(u => !u.EvaluationState.NeedsReboot()) : null;
         IisText = s.IisInstalled switch
         {
@@ -83,6 +93,16 @@ public sealed partial class ServerRowViewModel : ObservableObject
     {
         Message = message;
         Health = ServerHealth.Error;
+    }
+
+    private static TimeSpan MaxZero(TimeSpan ts) => ts < TimeSpan.Zero ? TimeSpan.Zero : ts;
+
+    internal static string FormatUptime(TimeSpan? uptime)
+    {
+        if (uptime is not { } u) return "";
+        if (u.TotalDays >= 1) return $"{(int)u.TotalDays}d {u.Hours}h {u.Minutes}m";
+        if (u.TotalHours >= 1) return $"{u.Hours}h {u.Minutes}m";
+        return $"{u.Minutes}m";
     }
 
     private static string YesNo(bool? value) => value switch

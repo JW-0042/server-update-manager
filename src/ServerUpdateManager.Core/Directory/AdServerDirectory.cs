@@ -13,7 +13,7 @@ public interface IServerDirectory
     Task<IReadOnlyList<AdComputer>> FindServersAsync(string? searchBase, string? nameFilter, AdDeviceType deviceType, CancellationToken ct);
 
     /// <summary>Distinct OU/container DNs that contain at least one enabled computer matching the selected device type.</summary>
-    Task<IReadOnlyList<string>> FindContainersAsync(AdDeviceType deviceType, CancellationToken ct);
+    Task<IReadOnlyList<string>> FindContainersAsync(AdDeviceType deviceType, IProgress<int>? progress, CancellationToken ct);
 }
 
 /// <summary>
@@ -70,8 +70,11 @@ public sealed class AdServerDirectory : IServerDirectory
             using var root = Entry(baseDn);
             using var searcher = new DirectorySearcher(root, BuildFilter(nameFilter, deviceType), Properties, SearchScope.Subtree)
             {
-                PageSize = 500,
-                ClientTimeout = TimeSpan.FromMinutes(2),
+                PageSize = 1000,
+                CacheResults = false,
+                ReferralChasing = ReferralChasingOption.None,
+                ServerTimeLimit = TimeSpan.FromSeconds(45),
+                ClientTimeout = TimeSpan.FromSeconds(60),
             };
 
             var result = new List<AdComputer>();
@@ -92,7 +95,7 @@ public sealed class AdServerDirectory : IServerDirectory
             return result.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }, ct);
 
-    public Task<IReadOnlyList<string>> FindContainersAsync(AdDeviceType deviceType, CancellationToken ct) =>
+    public Task<IReadOnlyList<string>> FindContainersAsync(AdDeviceType deviceType, IProgress<int>? progress, CancellationToken ct) =>
         Task.Run<IReadOnlyList<string>>(() =>
         {
             using var rootDse = Entry("RootDSE");
@@ -102,8 +105,11 @@ public sealed class AdServerDirectory : IServerDirectory
             using var root = Entry(baseDn);
             using var searcher = new DirectorySearcher(root, BuildFilter(null, deviceType), ["distinguishedName"], SearchScope.Subtree)
             {
-                PageSize = 500,
-                ClientTimeout = TimeSpan.FromMinutes(2),
+                PageSize = 1000,
+                CacheResults = false,
+                ReferralChasing = ReferralChasingOption.None,
+                ServerTimeLimit = TimeSpan.FromSeconds(30),
+                ClientTimeout = TimeSpan.FromSeconds(45),
             };
 
             var containers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -114,8 +120,8 @@ public sealed class AdServerDirectory : IServerDirectory
                 var dn = Get(r, "distinguishedName");
                 if (string.IsNullOrEmpty(dn)) continue;
                 var container = AdComputer.ParentContainer(dn);
-                if (!string.IsNullOrWhiteSpace(container))
-                    containers.Add(container);
+                if (!string.IsNullOrWhiteSpace(container) && containers.Add(container))
+                    progress?.Report(containers.Count);
             }
             return containers.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
         }, ct);

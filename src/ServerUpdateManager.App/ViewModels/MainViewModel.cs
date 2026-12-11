@@ -508,11 +508,11 @@ public sealed partial class MainViewModel : ObservableObject
         var path = Dialogs.PickSaveFile($"servers-{DateTime.Now:yyyyMMdd-HHmm}.csv", "CSV (*.csv)|*.csv");
         if (path is null) return;
         static string Q(object? v) => "\"" + (v?.ToString() ?? "").Replace("\"", "\"\"") + "\"";
-        var lines = new List<string> { "Server;WinRM;OS;IIS;IIS2Bleed;NemesIIS;CVE-2026-105519;Last boot;Updates;Pending restart;Job;Message" };
+        var lines = new List<string> { "Server;WinRM;OS;IIS;IIS2Bleed;NemesIIS;CVE-2026-105519;Last boot;Uptime;Last update;Updates;Pending restart;Job;Message" };
         lines.AddRange(Servers.Select(s => string.Join(";",
             Q(s.Host), Q(s.Connection), Q(s.OperatingSystem), Q(s.IisText),
             Q(s.Iis2BleedText), Q(s.NemesIisText), Q(s.Cve2026105519Text),
-            Q(s.LastBoot), Q(s.UpdateCount), Q(s.RebootText), Q(s.JobState), Q(s.Message))));
+            Q(s.LastBoot), Q(s.UptimeText), Q(s.LastUpdateInstalled?.ToString("d")), Q(s.UpdateCount), Q(s.RebootText), Q(s.JobState), Q(s.Message))));
         System.IO.File.WriteAllLines(path, lines, new System.Text.UTF8Encoding(true));
     }
 

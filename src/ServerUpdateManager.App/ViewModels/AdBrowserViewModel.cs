@@ -52,7 +52,7 @@ public sealed partial class AdBrowserViewModel : ObservableObject
     [ObservableProperty] private AdDeviceTypeOption _selectedDeviceType;
     [ObservableProperty] private string _status = "";
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(SearchCommand), nameof(LoadOusCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SearchCommand), nameof(LoadOusCommand), nameof(CancelCommand))]
     private bool _isSearching;
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(AddToGroupCommand))]
@@ -78,6 +78,9 @@ public sealed partial class AdBrowserViewModel : ObservableObject
 
     public void CancelSearch() => _searchCts?.Cancel();
 
+    [RelayCommand(CanExecute = nameof(IsSearching))]
+    private void Cancel() => CancelSearch();
+
     private bool CanSearch() => !IsSearching;
 
     [RelayCommand(CanExecute = nameof(CanSearch))]
@@ -87,9 +90,10 @@ public sealed partial class AdBrowserViewModel : ObservableObject
         Status = "Loading OUs from AD…";
         using var cts = new CancellationTokenSource();
         _searchCts = cts;
+        var progress = new Progress<int>(count => Status = $"Loading OUs from AD… ({count} found)");
         try
         {
-            var ous = await _services.Directory.FindContainersAsync(SelectedDeviceType.Value, cts.Token);
+            var ous = await _services.Directory.FindContainersAsync(SelectedDeviceType.Value, progress, cts.Token);
             SetAvailableOus(ous);
             Status = $"Loaded {AvailableOus.Count} OUs from AD";
         }
