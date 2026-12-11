@@ -1,0 +1,36 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Test
+        run: dotnet test tests/ServerUpdateManager.Tests -c Release
+
+      - name: Publish single-file exe
+        run: dotnet publish src/ServerUpdateManager.App -c Release -o publish
+
+      - name: Add signing script and readme
+        shell: pwsh
+        run: |
+          Copy-Item tools/Sign-Tool.ps1 publish/
+          Copy-Item README.md publish/
+          Remove-Item publish/*.pdb -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ServerUpdateManager-${{ github.sha }}
+          path: publish/
+          retention-days: 30
