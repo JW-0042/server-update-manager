@@ -13,6 +13,11 @@ public sealed class CimRemoteServerService : IRemoteServerService
     private readonly Func<AdminCredential> _credential;
     private readonly Func<AppSettings> _settings;
 
+    // Native mi.dll / wsmsvc.dll can access-violate when 15-20+ threads simultaneously call
+    // CimSession.Create / CimSession.Dispose or hammer WS-Man handshakes all at once.
+    internal static readonly object SessionLifecycleLock = new();
+    private static readonly SemaphoreSlim HandshakeGate = new(4, 4);
+
     // Remembers which transport worked last time, so later connections go straight to it.
     private readonly ConcurrentDictionary<string, WinRmTransport> _knownTransport = new(StringComparer.OrdinalIgnoreCase);
 
@@ -34,7 +39,16 @@ public sealed class CimRemoteServerService : IRemoteServerService
             ct.ThrowIfCancellationRequested();
             try
             {
-                var session = await Task.Run(() => OpenSession(host, transport, settings), ct).ConfigureAwait(false);
+                await HandshakeGate.WaitAsync(ct).ConfigureAwait(false);
+                CimSession session;
+                try
+                {
+                    session = await Task.Run(() => OpenSession(host, transport, settings), ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    HandshakeGate.Release();
+                }
                 _knownTransport[host] = transport;
                 return new CimServerConnection(host, transport, session, settings);
             }
@@ -70,6 +84,8 @@ public sealed class CimRemoteServerService : IRemoteServerService
     private CimSession OpenSession(string host, WinRmTransport transport, AppSettings settings)
     {
         var cred = _credential();
+        using var passwordCopy = cred.Password.Copy();
+        passwordCopy.MakeReadOnly();
         using var options = new WSManSessionOptions
         {
             UseSsl = transport == WinRmTransport.Https,
@@ -77,9 +93,11 @@ public sealed class CimRemoteServerService : IRemoteServerService
             Timeout = TimeSpan.FromSeconds(Math.Max(1, settings.ConnectTimeoutSeconds)),
         };
         options.AddDestinationCredentials(new CimCredential(
-            PasswordAuthenticationMechanism.Kerberos, cred.Domain, cred.UserName, cred.Password));
+            PasswordAuthenticationMechanism.Kerberos, cred.Domain, cred.UserName, passwordCopy));
 
-        var session = CimSession.Create(host, options);
+        CimSession session;
+        lock (SessionLifecycleLock)
+            session = CimSession.Create(host, options);
         try
         {
             CimInstance? identity = null;
@@ -96,7 +114,8 @@ public sealed class CimRemoteServerService : IRemoteServerService
         }
         catch
         {
-            session.Dispose();
+            lock (SessionLifecycleLock)
+                session.Dispose();
             throw;
         }
     }
@@ -579,7 +598,14 @@ internal sealed class CimServerConnection : IServerConnection
         return $"Invoke-CimMethod -Namespace 'root\\ccm' -ClassName 'SMS_Client' -MethodName 'TriggerSchedule' -Arguments @{{ sScheduleID = {quoted} }}";
     }
 
-    public void Dispose() => _session.Dispose();
+    private int _disposed;
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        lock (CimRemoteServerService.SessionLifecycleLock)
+            _session.Dispose();
+    }
 }
 
 /// <summary>Reading CIM property values safely.</summary>

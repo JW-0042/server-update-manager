@@ -144,9 +144,40 @@ public sealed partial class MainViewModel : ObservableObject
     private IReadOnlyList<ServerRowViewModel> AvailableTargets() =>
         Targets().Where(r => !_locks.IsLocked(r.Host)).ToList();
 
+    private static void OnUi(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            action();
+            return;
+        }
+        if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished) return;
+        try
+        {
+            dispatcher.Invoke(action);
+        }
+        catch (TaskCanceledException) when (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            // App is closing while a background worker finished.
+        }
+    }
+
+    private static void PostUi(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            action();
+            return;
+        }
+        if (dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished) return;
+        dispatcher.BeginInvoke(action);
+    }
+
     private void NotifyJobStateChanged()
     {
-        void Update()
+        PostUi(() =>
         {
             OnPropertyChanged(nameof(TargetDescription));
             ScanCommand.NotifyCanExecuteChanged();
@@ -155,11 +186,7 @@ public sealed partial class MainViewModel : ObservableObject
             RestartCommand.NotifyCanExecuteChanged();
             TriggerScanCommand.NotifyCanExecuteChanged();
             CancelJobCommand.NotifyCanExecuteChanged();
-        }
-
-        var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher is null || dispatcher.CheckAccess()) Update();
-        else dispatcher.BeginInvoke(Update);
+        });
     }
 
     public ServerRowViewModel Row(string host)
@@ -334,10 +361,17 @@ public sealed partial class MainViewModel : ObservableObject
     private Task Scan() => RunJobAsync("Check status", async (row, ct) =>
     {
         var status = await _services.Operations.ScanAsync(row.Host, ct);
-        row.ApplyStatus(status);
+        int? updateCount = null;
+        string rebootText = "";
+        OnUi(() =>
+        {
+            row.ApplyStatus(status);
+            updateCount = row.UpdateCount;
+            rebootText = row.RebootText;
+        });
         return status.ConfigMgrClientPresent
-            ? $"{row.UpdateCount} updates, restart pending: {row.RebootText}"
-            : $"ConfigMgr client is not installed; restart pending: {row.RebootText}";
+            ? $"{updateCount} updates, restart pending: {rebootText}"
+            : $"ConfigMgr client is not installed; restart pending: {rebootText}";
     });
 
     [RelayCommand(CanExecute = nameof(CanRunJob), AllowConcurrentExecutions = true)]
@@ -354,7 +388,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             var progress = new RowProgress(row);
             var r = await _services.Operations.InstallAllAsync(row.Host, progress, ct);
-            row.ApplyStatus(await _services.Operations.ScanWithRetryAsync(row.Host, 3, TimeSpan.FromSeconds(5), ct));
+            var status = await _services.Operations.ScanWithRetryAsync(row.Host, 3, TimeSpan.FromSeconds(5), ct);
 
             var summary = r.Requested == 0
                 ? "No updates to install"
@@ -365,7 +399,11 @@ public sealed partial class MainViewModel : ObservableObject
                 summary += " (" + string.Join(", ", unknown.Select(u => string.IsNullOrEmpty(u.Kb) ? u.UpdateId : u.Kb)) + ")";
             }
             if (r.TimedOut) summary += ", monitoring timed out. SCCM may still be installing. Check status before restarting.";
-            row.Message = summary;
+            OnUi(() =>
+            {
+                row.ApplyStatus(status);
+                row.Message = summary;
+            });
             if (r.Failed > 0 || r.Blocked > 0 || r.Unverified > 0 || r.TimedOut) throw new InstallOutcomeException(summary);
             return summary;
         }, targets);
@@ -375,8 +413,13 @@ public sealed partial class MainViewModel : ObservableObject
     private Task CheckReboot() => RunJobAsync("Check restart", async (row, ct) =>
     {
         var result = await _services.Operations.GetRebootStatusAsync(row.Host, ct);
-        row.ApplyRebootCheck(result);
-        return row.RebootText;
+        string rebootText = "";
+        OnUi(() =>
+        {
+            row.ApplyRebootCheck(result);
+            rebootText = row.RebootText;
+        });
+        return rebootText;
     });
 
     private bool CanRestart() => !_emptyRestartSelection && CanRunJob();
@@ -396,7 +439,7 @@ public sealed partial class MainViewModel : ObservableObject
         return RunJobAsync("Restart", async (row, ct) =>
         {
             var status = await _services.Operations.RestartAndScanAsync(row.Host, comment, new RowProgress(row), ct);
-            row.ApplyStatus(status);
+            OnUi(() => row.ApplyStatus(status));
             return $"Online, boot {status.OperatingSystem.LastBootUpTime:g}";
         }, targets);
     }
@@ -463,21 +506,24 @@ public sealed partial class MainViewModel : ObservableObject
         {
             var results = await JobRunner.RunAsync(lockedTargets, options, async (row, ct) =>
             {
-                row.IsBusy = true;
-                row.JobState = action;
+                OnUi(() =>
+                {
+                    row.IsBusy = true;
+                    row.JobState = action;
+                });
                 try
                 {
                     var msg = await work(row, ct);
-                    row.Message = msg;
+                    OnUi(() => row.Message = msg);
                     _services.Log.Write(op, row.Host, action, "OK: " + msg);
                 }
                 finally
                 {
-                    row.IsBusy = false;
+                    OnUi(() => row.IsBusy = false);
                 }
             }, (row, outcome, error) =>
             {
-                row.JobState = outcome switch
+                var stateText = outcome switch
                 {
                     JobItemOutcome.Succeeded => "Done",
                     JobItemOutcome.Failed => "Failed",
@@ -486,20 +532,22 @@ public sealed partial class MainViewModel : ObservableObject
                     _ => outcome.ToString(),
                 };
                 if (error is not null)
-                {
-                    row.SetError(error.Message, error is InstallOutcomeException);
                     _services.Log.Write(op, row.Host, action, "ERROR: " + error.Message);
-                }
                 else if (outcome != JobItemOutcome.Succeeded)
-                {
-                    if (outcome == JobItemOutcome.Canceled)
-                        row.SetError("Monitoring canceled. Run Check status to refresh server data.");
-                    _services.Log.Write(op, row.Host, action, row.JobState);
-                }
+                    _services.Log.Write(op, row.Host, action, stateText);
 
                 // Release this server's lock immediately so another job can target it while other servers continue.
-                if (_locks.Release(row.Host, tokens[row.Host]))
-                    row.IsLocked = false;
+                var released = _locks.Release(row.Host, tokens[row.Host]);
+                OnUi(() =>
+                {
+                    row.JobState = stateText;
+                    if (error is not null)
+                        row.SetError(error.Message, error is InstallOutcomeException);
+                    else if (outcome == JobItemOutcome.Canceled)
+                        row.SetError("Monitoring canceled. Run Check status to refresh server data.");
+                    if (released)
+                        row.IsLocked = false;
+                });
                 NotifyJobStateChanged();
             }, row => tokens[row.Host]);
 
@@ -550,10 +598,10 @@ public sealed partial class MainViewModel : ObservableObject
         });
     }
 
-    /// <summary>Writes progress straight into the row (WPF marshals scalar property changes to the UI thread).</summary>
+    /// <summary>Marshals progress updates onto the WPF UI thread.</summary>
     private sealed class RowProgress(ServerRowViewModel row) : IProgress<OperationProgress>
     {
-        public void Report(OperationProgress value)
+        public void Report(OperationProgress value) => PostUi(() =>
         {
             row.Message = value.Message;
             if (value.Updates is { } updates) row.ApplyUpdateProgress(updates);
@@ -562,6 +610,6 @@ public sealed partial class MainViewModel : ObservableObject
                 row.HasProgress = true;
                 row.Progress = p;
             }
-        }
+        });
     }
 }

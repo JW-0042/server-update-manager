@@ -367,6 +367,34 @@ public sealed class RegressionTests : IDisposable
     }
 
     [Fact]
+    public async Task Parallel_20_server_scan_completes_cleanly()
+    {
+        var hosts = Enumerable.Range(1, 25).Select(i => $"srv{i:00}.corp.test").ToList();
+        _main.SetSelectedGroups([new(new ServerGroup { Servers = hosts })]);
+        _main.Parallel = true;
+        _main.MaxParallel = 20;
+        _services.Settings.CheckIis2Bleed = true;
+        _services.Settings.CheckNemesIis = true;
+        _services.Settings.CheckCve2026105519 = true;
+        _server.OsUbr = 6019;
+        _server.DotNetSystemWebVersion = "4.8.4813.0";
+
+        await _main.ScanCommand.ExecuteAsync(null);
+
+        Assert.Equal(25, _main.Servers.Count);
+        Assert.All(_main.Servers, row =>
+        {
+            Assert.Equal("Done", row.JobState);
+            Assert.False(row.IsBusy);
+            Assert.False(row.IsLocked);
+            Assert.Equal(ServerHealth.Ok, row.Health);
+            Assert.Equal("Yes", row.Iis2BleedText);
+            Assert.Equal("Yes", row.NemesIisText);
+            Assert.Equal("Yes", row.Cve2026105519Text);
+        });
+    }
+
+    [Fact]
     public void Cache_is_scoped_to_domain_and_user()
     {
         var p = _services.Paths;
