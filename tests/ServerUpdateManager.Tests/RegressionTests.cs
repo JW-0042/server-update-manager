@@ -271,6 +271,102 @@ public sealed class RegressionTests : IDisposable
     }
 
     [Fact]
+    public async Task Restart_tolerates_transient_service_failures_and_triggers_sccm_rescan()
+    {
+        var oldBoot = new DateTime(2026, 12, 10, 8, 0, 0);
+        var newBoot = new DateTime(2026, 12, 12, 12, 0, 0);
+        _server.BootTimes.Enqueue(oldBoot);
+        _server.BootTimes.Enqueue(newBoot);
+        _server.FailTriggerScheduleTimes = 2;
+        _server.FailGetUpdatesTimes = 2;
+        _server.UpdateSnapshots.Enqueue([FakeServer.Update("A", Installing, 80)]);
+        _server.UpdateSnapshots.Enqueue([]);
+
+        await _main.RestartCommand.ExecuteAsync(null);
+
+        var row = _main.Servers.Single();
+        Assert.True(_server.Restarted);
+        Assert.Equal("Done", row.JobState);
+        Assert.Equal(ServerHealth.Ok, row.Health);
+        Assert.Equal(0, row.UpdateCount);
+        Assert.Contains(ClientSchedules.SoftwareUpdatesScan, _server.TriggeredSchedules);
+        Assert.Contains(ClientSchedules.SoftwareUpdatesDeploymentEvaluation, _server.TriggeredSchedules);
+    }
+
+    [Fact]
+    public async Task Install_polling_tolerates_transient_service_restarts()
+    {
+        var server = new FakeServer();
+        server.UpdateSnapshots.Enqueue([FakeServer.Update("B", Available)]);
+        server.UpdateSnapshots.Enqueue([FakeServer.Update("B", InstallComplete, 100)]);
+        var ops = new ServerOperations(server, () => _services.Settings, new InstantTimeProvider());
+        var progress = new List<OperationProgress>();
+        var injected = false;
+        var result = await ops.InstallAllAsync(server.Host, new InlineProgress(p =>
+        {
+            if (!injected && p.Message.StartsWith("Starting installation"))
+            {
+                injected = true;
+                // Fails poll 1 + immediate reconnect + poll 2 + immediate reconnect, then recovers on poll 3.
+                server.FailGetUpdatesTimes = 4;
+            }
+            progress.Add(p);
+        }), default);
+
+        Assert.Equal(1, result.Installed);
+        Assert.False(result.TimedOut);
+        Assert.Contains(progress, p => p.Message.Contains("retrying", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Cve_checks_use_ubr_and_system_web_version_for_reliable_yes_and_no()
+    {
+        // Unpatched Server 2022 (UBR below Dec 8 & Dec 10, System.Web.dll below 4.8.4813.0) -> all No (not Unknown).
+        var unpatchedOs = new OperatingSystemInfo("Windows Server 2022 Standard", "10.0.20348", new DateTime(2026, 12, 12, 8, 0, 0), 5900);
+        var unpatched = CvePatchEvaluator.Evaluate([], unpatchedOs, RebootStatus.NotPending, true, true, true, null, "4.8.4767.0");
+        Assert.Equal(PatchResult.No, unpatched.Iis2BleedPatched);
+        Assert.Equal(PatchResult.No, unpatched.NemesIisPatched);
+        Assert.Equal(PatchResult.No, unpatched.Cve2026105519Patched);
+
+        // Patched & rebooted same day (even with date-only QFE or superseding future build without Dec KBs) -> all Yes.
+        var patchedSameDayOs = new OperatingSystemInfo("Windows Server 2022 Standard", "10.0.20348", new DateTime(2026, 12, 12, 10, 0, 0), 6019);
+        var patched = CvePatchEvaluator.Evaluate(
+            [new("KB5143584", "", new DateTime(2026, 12, 12))], // date-only InstalledOn on same day
+            patchedSameDayOs, RebootStatus.NotPending, true, true, true, null, "4.8.4813.0");
+        Assert.Equal(PatchResult.Yes, patched.Iis2BleedPatched);
+        Assert.Equal(PatchResult.Yes, patched.NemesIisPatched);
+        Assert.Equal(PatchResult.Yes, patched.Cve2026105519Patched);
+
+        // Future superseding cumulative update (higher UBR & higher System.Web.dll, no Dec KBs in QFE) -> all Yes.
+        var futureOs = new OperatingSystemInfo("Windows Server 2022 Standard", "10.0.20348", new DateTime(2027, 1, 15), 6200);
+        var future = CvePatchEvaluator.Evaluate([], futureOs, RebootStatus.NotPending, true, true, true, null, "4.8.4900.0");
+        Assert.Equal(PatchResult.Yes, future.Iis2BleedPatched);
+        Assert.Equal(PatchResult.Yes, future.NemesIisPatched);
+        Assert.Equal(PatchResult.Yes, future.Cve2026105519Patched);
+
+        // Build 26100 disambiguates Server 2025 (34029/34034) vs Windows 11 24H2 (10248/10251).
+        var srv2025Dec8Only = new OperatingSystemInfo("Windows Server 2025 Datacenter", "10.0.26100", new DateTime(2026, 12, 12), 34029);
+        var srvRes = CvePatchEvaluator.Evaluate([], srv2025Dec8Only, RebootStatus.NotPending, true, true, true, null, "4.8.9366.0");
+        Assert.Equal(PatchResult.Yes, srvRes.Iis2BleedPatched);
+        Assert.Equal(PatchResult.Yes, srvRes.NemesIisPatched);
+        Assert.Equal(PatchResult.No, srvRes.Cve2026105519Patched);
+
+        var win11Patched = new OperatingSystemInfo("Windows 11 Enterprise", "10.0.26100", new DateTime(2026, 12, 12), 10251);
+        var win11Res = CvePatchEvaluator.Evaluate([], win11Patched, RebootStatus.NotPending, true, true, true, null, "4.8.9300.0");
+        Assert.Equal(PatchResult.Yes, win11Res.Iis2BleedPatched);
+        Assert.Equal(PatchResult.No, win11Res.NemesIisPatched);
+        Assert.Equal(PatchResult.Yes, win11Res.Cve2026105519Patched);
+
+        // Pending SCCM KB forces No even when UBR/file version are missing.
+        var unknownOs = new OperatingSystemInfo("Windows Server", "", new DateTime(2026, 12, 12));
+        var pending = CvePatchEvaluator.Evaluate([], unknownOs, RebootStatus.NotPending, true, true, true,
+            [FakeServer.Update("KB5143584", Available), FakeServer.Update("KB5137287", Available)], null);
+        Assert.Equal(PatchResult.No, pending.Iis2BleedPatched);
+        Assert.Equal(PatchResult.No, pending.NemesIisPatched);
+        Assert.Equal(PatchResult.No, pending.Cve2026105519Patched);
+    }
+
+    [Fact]
     public void Cache_is_scoped_to_domain_and_user()
     {
         var p = _services.Paths;
@@ -300,6 +396,11 @@ public sealed class RegressionTests : IDisposable
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => search.WaitAsync(TimeSpan.FromSeconds(1)));
         }
         finally { release.Set(); }
+    }
+
+    private sealed class InlineProgress(Action<OperationProgress> report) : IProgress<OperationProgress>
+    {
+        public void Report(OperationProgress value) => report(value);
     }
 
     private sealed class TestDialogs : IUiDialogs

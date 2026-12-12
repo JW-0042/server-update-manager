@@ -54,10 +54,14 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
     public bool IisQueried { get; private set; }
     public RebootStatus Reboot { get; set; } = RebootStatus.NotPending;
     public IReadOnlyList<InstalledUpdateInfo> InstalledUpdates { get; set; } = [];
+    public int? OsUbr { get; set; }
+    public string? DotNetSystemWebVersion { get; set; }
     public Queue<DateTime> BootTimes { get; } = new();
     private DateTime _lastBoot = new(2026, 12, 1);
     public int FailConnectTimes { get; set; }
     public int FailGetUpdatesTimes { get; set; }
+    public int FailTriggerScheduleTimes { get; set; }
+    public List<string> TriggeredSchedules { get; } = new();
     public int ConnectCount { get; private set; }
     public bool Restarted { get; private set; }
 
@@ -78,8 +82,11 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
     public Task<OperatingSystemInfo> GetOperatingSystemAsync(CancellationToken ct)
     {
         if (BootTimes.Count > 0) _lastBoot = BootTimes.Dequeue();
-        return Task.FromResult(new OperatingSystemInfo("Windows Server 2022", "10.0.20348", _lastBoot));
+        return Task.FromResult(new OperatingSystemInfo("Windows Server 2022", "10.0.20348", _lastBoot, OsUbr));
     }
+
+    public Task<string?> GetDotNetSystemWebVersionAsync(CancellationToken ct) =>
+        Task.FromResult(DotNetSystemWebVersion);
 
     public Task<string?> GetCcmExecStateAsync(CancellationToken ct) => Task.FromResult(CcmExecState);
 
@@ -121,7 +128,16 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
         return Task.CompletedTask;
     }
 
-    public Task TriggerScheduleAsync(string scheduleId, CancellationToken ct) => Task.CompletedTask;
+    public Task TriggerScheduleAsync(string scheduleId, CancellationToken ct)
+    {
+        if (FailTriggerScheduleTimes > 0)
+        {
+            FailTriggerScheduleTimes--;
+            throw new RemoteOperationException("SCCM service starting");
+        }
+        TriggeredSchedules.Add(scheduleId);
+        return Task.CompletedTask;
+    }
 
     public void Dispose() { }
 

@@ -111,6 +111,7 @@ internal sealed class CimServerConnection : IServerConnection
 
     private readonly CimSession _session;
     private readonly AppSettings _settings;
+    private string _windowsDir = @"C:\Windows";
 
     public CimServerConnection(string host, WinRmTransport transport, CimSession session, AppSettings settings)
     {
@@ -151,16 +152,60 @@ internal sealed class CimServerConnection : IServerConnection
 
     public Task<OperatingSystemInfo> GetOperatingSystemAsync(CancellationToken ct) => Run(() =>
     {
-        var list = Query(Cimv2, "SELECT Caption, Version, LastBootUpTime FROM Win32_OperatingSystem", ct);
+        var list = Query(Cimv2, "SELECT Caption, Version, LastBootUpTime, WindowsDirectory FROM Win32_OperatingSystem", ct);
         try
         {
-            var os = list.First();
+            if (list.Count == 0)
+                throw new RemoteOperationException("Win32_OperatingSystem returned no instances.");
+            var os = list[0];
+            var winDir = Cim.Str(os, "WindowsDirectory");
+            if (!string.IsNullOrWhiteSpace(winDir)) _windowsDir = winDir.TrimEnd('\\');
+            int? ubr = null;
+            try
+            {
+                var dword = RegistryDWordValue(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "UBR", ct);
+                if (dword is uint u && u <= int.MaxValue) ubr = (int)u;
+            }
+            catch (CimException) when (!ct.IsCancellationRequested)
+            {
+                // Older/restricted hosts without UBR still return OS info.
+            }
             return new OperatingSystemInfo(
                 Cim.Str(os, "Caption"),
                 Cim.Str(os, "Version"),
-                Cim.Date(os, "LastBootUpTime") ?? DateTime.MinValue);
+                Cim.Date(os, "LastBootUpTime") ?? DateTime.MinValue,
+                ubr);
         }
         finally { list.ForEach(i => i.Dispose()); }
+    }, ct);
+
+    public Task<string?> GetDotNetSystemWebVersionAsync(CancellationToken ct) => Run<string?>(() =>
+    {
+        string[] paths =
+        [
+            $@"{_windowsDir}\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll",
+            $@"{_windowsDir}\Microsoft.NET\Framework\v4.0.30319\System.Web.dll",
+        ];
+        foreach (var path in paths)
+        {
+            var escaped = path.Replace("\\", "\\\\").Replace("'", "\\'");
+            try
+            {
+                var list = Query(Cimv2, $"SELECT Version FROM CIM_DataFile WHERE Name = '{escaped}'", ct);
+                try
+                {
+                    if (list.Count == 0) continue;
+                    var ver = Cim.Str(list[0], "Version");
+                    if (!string.IsNullOrWhiteSpace(ver)) return ver;
+                }
+                finally { list.ForEach(i => i.Dispose()); }
+            }
+            catch (CimException) when (!ct.IsCancellationRequested)
+            {
+                // File missing or unreadable; try next path or return null.
+            }
+        }
+        return null;
     }, ct);
 
     public Task<string?> GetCcmExecStateAsync(CancellationToken ct) => GetServiceStateAsync("CcmExec", ct);
@@ -329,6 +374,21 @@ internal sealed class CimServerConnection : IServerConnection
         };
     }
 
+    private uint? RegistryDWordValue(string key, string value, CancellationToken ct)
+    {
+        using var args = new CimMethodParametersCollection
+        {
+            CimMethodParameter.Create("hDefKey", HKLM, CimType.UInt32, CimFlags.In),
+            CimMethodParameter.Create("sSubKeyName", key, CimType.String, CimFlags.In),
+            CimMethodParameter.Create("sValueName", value, CimType.String, CimFlags.In),
+        };
+        using var opts = Options(ct);
+        using var r = _session.InvokeMethod(Cimv2, "StdRegProv", "GetDWORDValue", args, opts);
+        return Cim.ToUInt(r.ReturnValue?.Value) == 0 && r.OutParameters["uValue"]?.Value is { } v
+            ? Cim.ToUInt(v)
+            : null;
+    }
+
     private bool RegistryMultiStringHasValue(string key, string value, CancellationToken ct)
     {
         using var args = new CimMethodParametersCollection
@@ -361,7 +421,9 @@ internal sealed class CimServerConnection : IServerConnection
             using var opts = Options(ct);
             try
             {
-                using var r = _session.InvokeMethod(Cimv2, list.First(), "Win32ShutdownTracker", args, opts);
+                if (list.Count == 0)
+                    throw new RemoteOperationException("Win32_OperatingSystem returned no instances.");
+                using var r = _session.InvokeMethod(Cimv2, list[0], "Win32ShutdownTracker", args, opts);
                 var rv = Cim.ToUInt(r.ReturnValue?.Value);
                 if (rv != 0)
                     throw new RemoteOperationException($"Win32ShutdownTracker returned {rv} (0x{rv:X}).");

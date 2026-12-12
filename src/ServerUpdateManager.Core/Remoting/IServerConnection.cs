@@ -35,6 +35,9 @@ public interface IServerConnection : IDisposable
     /// <summary>Most recently installed Windows updates (Win32_QuickFixEngineering), newest first.</summary>
     Task<IReadOnlyList<InstalledUpdateInfo>> GetRecentInstalledUpdatesAsync(int count, CancellationToken ct);
 
+    /// <summary>File version of .NET Framework 4.x System.Web.dll, or null if not present/readable.</summary>
+    Task<string?> GetDotNetSystemWebVersionAsync(CancellationToken ct) => Task.FromResult<string?>(null);
+
     /// <summary>CCM_SoftwareUpdatesManager.InstallUpdates for the given UpdateIDs. Returns the method's return value.</summary>
     Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct);
 

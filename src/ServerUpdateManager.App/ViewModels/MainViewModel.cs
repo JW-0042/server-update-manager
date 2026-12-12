@@ -354,7 +354,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             var progress = new RowProgress(row);
             var r = await _services.Operations.InstallAllAsync(row.Host, progress, ct);
-            row.ApplyStatus(await _services.Operations.ScanAsync(row.Host, ct));
+            row.ApplyStatus(await _services.Operations.ScanWithRetryAsync(row.Host, 3, TimeSpan.FromSeconds(5), ct));
 
             var summary = r.Requested == 0
                 ? "No updates to install"
@@ -395,9 +395,9 @@ public sealed partial class MainViewModel : ObservableObject
         var comment = $"Server Update Manager: restart after installing updates ({_services.OperatorName})";
         return RunJobAsync("Restart", async (row, ct) =>
         {
-            var boot = await _services.Operations.RestartAndWaitAsync(row.Host, comment, new RowProgress(row), ct);
-            row.ApplyStatus(await _services.Operations.ScanAsync(row.Host, ct));
-            return $"Online, boot {boot:g}";
+            var status = await _services.Operations.RestartAndScanAsync(row.Host, comment, new RowProgress(row), ct);
+            row.ApplyStatus(status);
+            return $"Online, boot {status.OperatingSystem.LastBootUpTime:g}";
         }, targets);
     }
 

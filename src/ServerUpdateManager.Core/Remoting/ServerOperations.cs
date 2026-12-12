@@ -34,15 +34,42 @@ public sealed class ServerOperations
     {
         var settings = _settings();
         using var c = await _remote.ConnectAsync(host, ct).ConfigureAwait(false);
-        var os = await c.GetOperatingSystemAsync(ct).ConfigureAwait(false);
-        var ccm = await c.GetCcmExecStateAsync(ct).ConfigureAwait(false);
+        return await ScanOnConnectionAsync(c, settings, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Runs <see cref="ScanAsync"/> with retries for transient post-install/post-reboot service startup errors.</summary>
+    public async Task<ServerStatus> ScanWithRetryAsync(string host, int maxAttempts, TimeSpan retryDelay, CancellationToken ct)
+    {
+        var attempts = Math.Max(1, maxAttempts);
+        for (var i = 1; ; i++)
+        {
+            try
+            {
+                return await ScanAsync(host, ct).ConfigureAwait(false);
+            }
+            catch (RemoteOperationException) when (i < attempts && !ct.IsCancellationRequested)
+            {
+                await Task.Delay(retryDelay, _time, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static async Task<ServerStatus> ScanOnConnectionAsync(IServerConnection c, AppSettings settings,
+        CancellationToken ct, OperatingSystemInfo? os = null, string? ccm = null, bool hasCcmValue = false)
+    {
+        os ??= await c.GetOperatingSystemAsync(ct).ConfigureAwait(false);
+        if (!hasCcmValue) ccm = await c.GetCcmExecStateAsync(ct).ConfigureAwait(false);
         var updates = ccm is null ? [] : await c.GetUpdatesAsync(ct).ConfigureAwait(false);
         var reboot = (await c.GetRebootStatusAsync(ct).ConfigureAwait(false)).WithUpdates(updates);
         var checkAnyCve = settings.CheckIis2Bleed || settings.CheckNemesIis || settings.CheckCve2026105519;
         var allInstalled = await c.GetRecentInstalledUpdatesAsync(checkAnyCve ? 0 : 5, ct).ConfigureAwait(false);
         var recentInstalled = allInstalled.Take(5).ToList();
+        string? dotNetSystemWebVersion = null;
+        if (settings.CheckNemesIis)
+            dotNetSystemWebVersion = await c.GetDotNetSystemWebVersionAsync(ct).ConfigureAwait(false);
         var cvePatches = checkAnyCve
-            ? CvePatchEvaluator.Evaluate(allInstalled, os, reboot, settings.CheckIis2Bleed, settings.CheckNemesIis, settings.CheckCve2026105519)
+            ? CvePatchEvaluator.Evaluate(allInstalled, os, reboot, settings.CheckIis2Bleed, settings.CheckNemesIis,
+                settings.CheckCve2026105519, updates, dotNetSystemWebVersion)
             : null;
         bool? iisInstalled = null;
         string? iisState = null;
@@ -80,7 +107,7 @@ public sealed class ServerOperations
             {
                 var os = await c.GetOperatingSystemAsync(ct).ConfigureAwait(false);
                 var installed = await c.GetRecentInstalledUpdatesAsync(0, ct).ConfigureAwait(false);
-                patch = CvePatchEvaluator.Evaluate(installed, os, reboot, false, false, true).Cve2026105519Patched;
+                patch = CvePatchEvaluator.Evaluate(installed, os, reboot, false, false, true, updates).Cve2026105519Patched;
             }
             catch (RemoteOperationException) when (!ct.IsCancellationRequested)
             {
@@ -151,45 +178,62 @@ public sealed class ServerOperations
                 StringComparer.OrdinalIgnoreCase);
             var deadline = _time.GetUtcNow() + TimeSpan.FromMinutes(Math.Max(1, settings.InstallTimeoutMinutes));
             var poll = TimeSpan.FromSeconds(Math.Max(1, settings.InstallPollSeconds));
+            const int maxConsecutiveErrors = 6;
+            var consecutiveErrors = 0;
 
             while (true)
             {
                 await Task.Delay(poll, _time, ct).ConfigureAwait(false);
 
                 IReadOnlyList<SoftwareUpdateInfo> polled;
+                IReadOnlySet<string>? installed = null;
+                Dictionary<string, SoftwareUpdateInfo> byId;
                 try
                 {
-                    polled = await c.GetUpdatesAsync(ct).ConfigureAwait(false);
-                }
-                catch (RemoteOperationException)
-                {
-                    // Reconnect once on a transient WinRM drop during a long install.
-                    c.Dispose();
-                    c = null;
-                    c = await _remote.ConnectAsync(host, ct).ConfigureAwait(false);
-                    polled = await c.GetUpdatesAsync(ct).ConfigureAwait(false);
-                }
-
-                var byId = new Dictionary<string, SoftwareUpdateInfo>(StringComparer.OrdinalIgnoreCase);
-                foreach (var u in polled) byId[u.UpdateId] = u;
-                // A missing entry can also mean withdrawn, not applicable or unknown.
-                // Keep the entire original batch, including pre-existing blockers and reboot requests.
-                if (tracked.Any(id => !byId.ContainsKey(id) && !confirmed.Contains(id)))
-                {
-                    IReadOnlySet<string> installed;
+                    c ??= await _remote.ConnectAsync(host, ct).ConfigureAwait(false);
                     try
                     {
-                        installed = await c.GetInstalledUpdateIdsAsync(ct).ConfigureAwait(false);
+                        polled = await c.GetUpdatesAsync(ct).ConfigureAwait(false);
                     }
                     catch (RemoteOperationException)
                     {
+                        // Reconnect once immediately on a transient WinRM/service drop during a long install.
                         c.Dispose();
                         c = null;
                         c = await _remote.ConnectAsync(host, ct).ConfigureAwait(false);
-                        installed = await c.GetInstalledUpdateIdsAsync(ct).ConfigureAwait(false);
+                        polled = await c.GetUpdatesAsync(ct).ConfigureAwait(false);
                     }
-                    confirmed.UnionWith(tracked.Where(id => !byId.ContainsKey(id) && IsUpdateIdConfirmed(id, installed)));
+
+                    byId = new Dictionary<string, SoftwareUpdateInfo>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var u in polled) byId[u.UpdateId] = u;
+                    // A missing entry can also mean withdrawn, not applicable or unknown.
+                    // Keep the entire original batch, including pre-existing blockers and reboot requests.
+                    if (tracked.Any(id => !byId.ContainsKey(id) && !confirmed.Contains(id)))
+                    {
+                        try
+                        {
+                            installed = await c.GetInstalledUpdateIdsAsync(ct).ConfigureAwait(false);
+                        }
+                        catch (RemoteOperationException)
+                        {
+                            c.Dispose();
+                            c = null;
+                            c = await _remote.ConnectAsync(host, ct).ConfigureAwait(false);
+                            installed = await c.GetInstalledUpdateIdsAsync(ct).ConfigureAwait(false);
+                        }
+                    }
+                    consecutiveErrors = 0;
                 }
+                catch (RemoteOperationException) when (++consecutiveErrors < maxConsecutiveErrors && _time.GetUtcNow() < deadline)
+                {
+                    c?.Dispose();
+                    c = null;
+                    progress?.Report(new($"Service/connection interrupted, retrying ({consecutiveErrors}/{maxConsecutiveErrors})"));
+                    continue;
+                }
+
+                if (installed is not null)
+                    confirmed.UnionWith(tracked.Where(id => !byId.ContainsKey(id) && IsUpdateIdConfirmed(id, installed)));
                 var current = updates.Select(original =>
                 {
                     if (byId.TryGetValue(original.UpdateId, out var item))
@@ -273,10 +317,19 @@ public sealed class ServerOperations
     }
 
     /// <summary>
-    /// Restarts the server and waits until it is back: WinRM answers, LastBootUpTime is newer and CcmExec runs.
-    /// Returns the new boot time.
+    /// Restarts the server and waits until it is back, services are ready, SCCM has re-scanned updates
+    /// after reboot, and a full status scan succeeds. Returns the new boot time.
     /// </summary>
-    public async Task<DateTime> RestartAndWaitAsync(string host, string comment, IProgress<OperationProgress>? progress, CancellationToken ct)
+    public async Task<DateTime> RestartAndWaitAsync(string host, string comment, IProgress<OperationProgress>? progress, CancellationToken ct) =>
+        (await RestartAndScanAsync(host, comment, progress, ct).ConfigureAwait(false)).OperatingSystem.LastBootUpTime;
+
+    /// <summary>
+    /// Restarts the server and waits until it is back: WinRM answers, LastBootUpTime is newer,
+    /// CcmExec and WMI providers are ready, post-reboot SCCM update scan has been triggered and settled,
+    /// and a full status scan succeeds. Transient service/WinRM failures during shutdown and startup are retried
+    /// until <see cref="AppSettings.RebootTimeoutMinutes"/> expires.
+    /// </summary>
+    public async Task<ServerStatus> RestartAndScanAsync(string host, string comment, IProgress<OperationProgress>? progress, CancellationToken ct)
     {
         var settings = _settings();
         DateTime previousBoot;
@@ -291,33 +344,101 @@ public sealed class ServerOperations
 
         var deadline = _time.GetUtcNow() + TimeSpan.FromMinutes(Math.Max(1, settings.RebootTimeoutMinutes));
         var started = _time.GetUtcNow();
+        DateTime? scanTriggeredForBoot = null;
+        var triggerAttempts = 0;
+        const int maxTriggerAttempts = 3;
+        var skipNextDelay = false;
+        ServerStatus? lastStatus = null;
+
         while (_time.GetUtcNow() < deadline)
         {
-            await Task.Delay(TimeSpan.FromSeconds(15), _time, ct).ConfigureAwait(false);
+            if (skipNextDelay)
+                skipNextDelay = false;
+            else
+                await Task.Delay(TimeSpan.FromSeconds(15), _time, ct).ConfigureAwait(false);
+
             var waited = (int)(_time.GetUtcNow() - started).TotalSeconds;
             try
             {
                 using var c = await _remote.ConnectAsync(host, ct).ConfigureAwait(false);
-                var boot = (await c.GetOperatingSystemAsync(ct).ConfigureAwait(false)).LastBootUpTime;
-                if (boot <= previousBoot)
+                var os = await c.GetOperatingSystemAsync(ct).ConfigureAwait(false);
+                if (os.LastBootUpTime <= previousBoot)
                 {
                     progress?.Report(new($"Waiting for shutdown ({waited} s)"));
                     continue;
                 }
 
-                if (hasCcm && !string.Equals(await c.GetCcmExecStateAsync(ct).ConfigureAwait(false), "Running", StringComparison.OrdinalIgnoreCase))
+                var ccm = await c.GetCcmExecStateAsync(ct).ConfigureAwait(false);
+                if (hasCcm && !string.Equals(ccm, "Running", StringComparison.OrdinalIgnoreCase))
                 {
                     progress?.Report(new($"Server is up, waiting for CcmExec ({waited} s)"));
                     continue;
                 }
 
-                progress?.Report(new("Online after restart", 100));
-                return boot;
+                // Trigger an SCCM update scan & deployment evaluation once per new boot so post-reboot
+                // update installation status is refreshed rather than showing stale pre-reboot state.
+                if (hasCcm && scanTriggeredForBoot != os.LastBootUpTime)
+                {
+                    try
+                    {
+                        progress?.Report(new($"Server is up, rescanning SCCM updates ({waited} s)"));
+                        await c.TriggerScheduleAsync(ClientSchedules.SoftwareUpdatesScan, ct).ConfigureAwait(false);
+                        await c.TriggerScheduleAsync(ClientSchedules.SoftwareUpdatesDeploymentEvaluation, ct).ConfigureAwait(false);
+                        scanTriggeredForBoot = os.LastBootUpTime;
+                        triggerAttempts = 0;
+
+                        var remaining = deadline - _time.GetUtcNow();
+                        var settle = TimeSpan.FromSeconds(30);
+                        if (remaining > settle)
+                        {
+                            progress?.Report(new($"Server is up, waiting for update scan to settle ({waited} s)"));
+                            await Task.Delay(settle, _time, ct).ConfigureAwait(false);
+                            skipNextDelay = true;
+                            continue;
+                        }
+                        if (remaining > TimeSpan.Zero)
+                        {
+                            progress?.Report(new($"Server is up, waiting for update scan to settle ({waited} s)"));
+                            await Task.Delay(remaining, _time, ct).ConfigureAwait(false);
+                        }
+                    }
+                    catch (RemoteOperationException) when (++triggerAttempts < maxTriggerAttempts)
+                    {
+                        progress?.Report(new($"Server is up, waiting for SCCM services ({waited} s)"));
+                        continue;
+                    }
+                    catch (RemoteOperationException)
+                    {
+                        // Proceed to full status scan even if TriggerSchedule is unavailable.
+                        scanTriggeredForBoot = os.LastBootUpTime;
+                    }
+                }
+
+                var status = await ScanOnConnectionAsync(c, settings, ct, os, ccm, hasCcmValue: true).ConfigureAwait(false);
+                lastStatus = status;
+
+                if (hasCcm && status.Updates.Any(u => u.EvaluationState.IsInProgress()))
+                {
+                    progress?.Report(new($"Server is up, finishing updates ({waited} s)", Updates: status.Updates));
+                    continue;
+                }
+
+                progress?.Report(new("Online after restart", 100, status.Updates));
+                return status;
             }
             catch (RemoteOperationException)
             {
-                progress?.Report(new($"Waiting for the server to come back ({waited} s)"));
+                var msg = scanTriggeredForBoot is not null
+                    ? $"Waiting for services after restart ({waited} s)"
+                    : $"Waiting for the server to come back ({waited} s)";
+                progress?.Report(new(msg));
             }
+        }
+
+        if (lastStatus is not null)
+        {
+            progress?.Report(new("Online after restart", 100, lastStatus.Updates));
+            return lastStatus;
         }
 
         throw new RemoteOperationException($"Server did not come back within {settings.RebootTimeoutMinutes} min after the restart.");
