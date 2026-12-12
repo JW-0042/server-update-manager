@@ -37,6 +37,7 @@ public enum UpdateEvaluationState : uint
     WaitingRetry = 21,
     WaitPresModeOff = 22,
     WaitForOrchestration = 23,
+    Unverified = uint.MaxValue,
 }
 
 public static class UpdateEvaluationStateExtensions
@@ -88,6 +89,7 @@ public static class UpdateEvaluationStateExtensions
         UpdateEvaluationState.WaitingRetry => "Waiting to retry",
         UpdateEvaluationState.WaitPresModeOff => "Waiting for presentation mode off",
         UpdateEvaluationState.WaitForOrchestration => "Waiting for orchestration",
+        UpdateEvaluationState.Unverified => "Not verified",
         _ => s.ToString(),
     };
 }
@@ -102,6 +104,8 @@ public sealed record SoftwareUpdateInfo(
     uint ErrorCode,
     DateTime? Deadline)
 {
+    public bool CountsAsOutstanding => !EvaluationState.NeedsReboot() && EvaluationState != UpdateEvaluationState.InstallComplete;
+    public bool IsUnverified => EvaluationState == UpdateEvaluationState.Unverified || !Enum.IsDefined(EvaluationState);
     public string Kb => string.IsNullOrEmpty(ArticleId) ? "" : "KB" + ArticleId;
     public string StateText => EvaluationState.ToDisplayText();
     public string ErrorText => ErrorCode == 0 ? "" : $"0x{ErrorCode:X8}";
@@ -116,15 +120,25 @@ public sealed record RebootStatus(
     bool WindowsUpdate,
     bool PendingFileRename)
 {
+    public bool UpdatePending { get; init; }
+    public bool UpdateHardPending { get; init; }
+
+    public RebootStatus WithUpdates(IReadOnlyList<SoftwareUpdateInfo> updates) => this with
+    {
+        UpdatePending = updates.Any(u => u.EvaluationState.NeedsReboot()),
+        UpdateHardPending = updates.Any(u => u.EvaluationState == UpdateEvaluationState.PendingHardReboot)
+    };
+
     /// <summary>PendingFileRenameOperations alone is noisy (often set by AV, drivers), so it is shown but does not count.</summary>
-    public bool IsPending => ConfigMgrPending || ComponentBasedServicing || WindowsUpdate;
+    public bool IsPending => ConfigMgrPending || ConfigMgrHardPending || UpdatePending || UpdateHardPending || ComponentBasedServicing || WindowsUpdate;
 
     public IReadOnlyList<string> Reasons
     {
         get
         {
             var r = new List<string>();
-            if (ConfigMgrPending) r.Add(ConfigMgrHardPending ? "ConfigMgr (hard)" : "ConfigMgr");
+            if (ConfigMgrPending || ConfigMgrHardPending) r.Add(ConfigMgrHardPending ? "ConfigMgr (hard)" : "ConfigMgr");
+            if (UpdatePending || UpdateHardPending) r.Add(UpdateHardPending ? "SCCM update (hard)" : "SCCM update");
             if (ComponentBasedServicing) r.Add("CBS");
             if (WindowsUpdate) r.Add("Windows Update");
             if (PendingFileRename) r.Add("PendingFileRename (info)");
@@ -148,11 +162,13 @@ public enum AdDeviceType
     All,
 }
 
+public enum PatchResult { Unknown, No, Yes }
+
 /// <summary>Patch compliance results for specific tracked CVEs (null = check disabled).</summary>
 public sealed record CvePatchStatus(
-    bool? Iis2BleedPatched = null,
-    bool? NemesIisPatched = null,
-    bool? Cve2026105519Patched = null);
+    PatchResult? Iis2BleedPatched = null,
+    PatchResult? NemesIisPatched = null,
+    PatchResult? Cve2026105519Patched = null);
 
 /// <summary>Result of a status scan of one server.</summary>
 public sealed record ServerStatus(

@@ -10,16 +10,17 @@ public sealed class AppServices : IDisposable
 {
     private AdminCredential? _credential;
 
-    public AppServices()
+    public AppServices(AppPaths? paths = null, IRemoteServerService? remote = null,
+        IServerDirectory? directory = null, TimeProvider? time = null)
     {
-        Paths = new AppPaths();
+        Paths = paths ?? new AppPaths();
         SettingsStore = new SettingsStore(Paths);
         Settings = SettingsStore.Load();
         Groups = new GroupStore(Paths);
         Log = new FileLog(Paths);
-        Remote = new CimRemoteServerService(() => Credential, () => Settings);
-        Operations = new ServerOperations(Remote, () => Settings);
-        Directory = new AdServerDirectory(() => Credential);
+        Remote = remote ?? new CimRemoteServerService(() => Credential, () => Settings);
+        Operations = new ServerOperations(Remote, () => Settings, time);
+        Directory = directory ?? new AdServerDirectory(() => Credential);
     }
 
     public AppPaths Paths { get; }

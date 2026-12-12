@@ -14,13 +14,25 @@ A GUI tool for Windows administrators. Over WinRM it shows which devices have up
 - **IIS detection**: optional **Detect IIS** checkbox checks whether IIS (`W3SVC`) is installed and running during *Check status*, shown in the **IIS** column, server detail window, and CSV export — ideal for prioritizing emergency IIS patching (e.g., **IIS2Bleed – CVE-2026-145705** and **NemesIIS – CVE-2026-142748**).
 - **Actions** on the selected servers, or on all available (non-busy) servers of the selected groups:
   - *Check status*: OS, last boot, optional IIS (`W3SVC`) state, Software Center updates, pending restart.
-  - *Install updates*: everything Software Center offers (`CCM_SoftwareUpdatesManager.InstallUpdates`), without a restart, with real-time progress and automatic local fallback when WS-Man rejects embedded CIM instances.
+  - *Install updates*: everything Software Center offers (`CCM_SoftwareUpdatesManager.InstallUpdates`), without a restart, with per-update progress in Server Details and automatic local fallback when WS-Man rejects embedded CIM instances.
   - *Check restart*: ConfigMgr (`DetermineIfRebootPending`), CBS, Windows Update; `PendingFileRenameOperations` is shown for information only.
   - *Restart*: `Win32ShutdownTracker` with a comment in the event log, then waits until the server is back and `CcmExec` is running.
   - *SCCM scan*: Software Updates Scan and Deployment Evaluation Cycle (`SMS_Client.TriggerSchedule`, with automatic local fallback if needed).
 - **Mode**: in parallel (at most N at a time, 1–50) or one by one; optionally stop at the first error.
 - **Logs** in `%LOCALAPPDATA%\ServerUpdateManager\logs\`, CSV export of the server table.
 - Custom Windows 11 app icon and version shown in the window title.
+
+### Interpreting results
+
+**Server Details** refreshes each KB during installation. New settings default to a 10-second polling interval. Existing profiles keep their saved InstallPollSeconds. A missing update needs positive installation evidence from ConfigMgr before SUM counts it as installed. If the last outstanding update disappears without confirmation, SUM keeps the server locked for up to three additional polling intervals within the monitoring timeout. Monitoring resumes if the update reappears. Review unverified IDs in the job message. A timeout ends monitoring only. Check status before restarting.
+
+**Check restart** includes individual Software Center restart requests and rechecks CVE-2026-105519 when enabled. Completed updates and those awaiting a restart are excluded from the outstanding update count.
+
+**Select pending restart** disables Restart if the selection is empty. Run Check restart and repeat the selection, or select the intended servers manually.
+
+**Patch checks** show Unknown if the known KB list or restart timing cannot establish the result. A date without a time cannot establish the order of installation and reboot on the same day. Run a full Check status after a failed scan.
+
+**AD browser** caches results separately for each domain and account. A canceled query cannot overwrite the active results.
 
 ## Download
 
@@ -30,7 +42,7 @@ To publish a new release: on GitHub open Releases → *Draft a new release* → 
 
 ## How it works
 
-One self-contained .exe (.NET 10, WPF). It talks to servers through CIM over WinRM (WS-Man), directly to the ConfigMgr client's WMI classes in `ROOT\ccm\ClientSDK` and `ROOT\ccm`. When WS-Man rejects embedded CIM instances on `InstallUpdates` or `TriggerSchedule`, it falls back to invoking the CIM method locally on the target server via `Win32_Process.Create` (Windows PowerShell 5.1 is enough).
+One self-contained .exe (.NET 10, WPF). It talks to servers through CIM over WinRM (WS-Man), directly to the ConfigMgr client's WMI classes in `ROOT\ccm\ClientSDK` and `ROOT\ccm`. When WS-Man rejects embedded CIM instances on `InstallUpdates` or `TriggerSchedule`, it falls back to invoking the CIM method locally on the target server via `Win32_Process.Create` (Windows PowerShell 5.1 is enough). The fallback records the method result in a temporary volatile key under HKLM\SOFTWARE\SUM-{GUID} on the target. SUM reads it through StdRegProv and requests cleanup. A missing result or a timeout is reported as a failure.
 
 WinRM: HTTPS (5986) first; if the listener is missing or the port does not answer, HTTP (5985) with Kerberos encryption. A certificate or sign-in error does not fall back to HTTP; it is shown instead.
 

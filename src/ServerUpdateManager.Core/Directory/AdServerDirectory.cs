@@ -1,4 +1,4 @@
-using System.DirectoryServices;
+using System.DirectoryServices.Protocols;
 using System.Text;
 using ServerUpdateManager.Core.Models;
 
@@ -18,7 +18,7 @@ public interface IServerDirectory
 
 /// <summary>
 /// LDAP search through System.DirectoryServices (bundled in the exe), so RSAT and the ActiveDirectory
-/// PowerShell module are not needed. The bind is Kerberos with signing and sealing.
+/// PowerShell module are not needed. The bind uses Negotiate with signing and sealing.
 /// </summary>
 public sealed class AdServerDirectory : IServerDirectory
 {
@@ -38,93 +38,113 @@ public sealed class AdServerDirectory : IServerDirectory
 
     public AdServerDirectory(Func<AdminCredential> credential) => _credential = credential;
 
-    private DirectoryEntry Entry(string path)
+    private LdapConnection Connect(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var c = _credential();
-        return new DirectoryEntry($"LDAP://{c.Domain}/{path}", $"{c.Domain}\\{c.UserName}",
-            new System.Net.NetworkCredential("", c.Password).Password,
-            AuthenticationTypes.Secure | AuthenticationTypes.Signing | AuthenticationTypes.Sealing);
+        var connection = new LdapConnection(new LdapDirectoryIdentifier(c.Domain),
+            new System.Net.NetworkCredential(c.UserName, c.Password, c.Domain), AuthType.Negotiate)
+        {
+            Timeout = TimeSpan.FromSeconds(30)
+        };
+        try
+        {
+            connection.SessionOptions.ProtocolVersion = 3;
+            connection.SessionOptions.Signing = true;
+            connection.SessionOptions.Sealing = true;
+            connection.SessionOptions.ReferralChasing = ReferralChasingOptions.None;
+            connection.Bind();
+            ct.ThrowIfCancellationRequested();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
     }
 
     public Task ValidateCredentialAsync(CancellationToken ct) => Task.Run(() =>
     {
-        using var root = Entry("RootDSE");
-        try
+        using var connection = Connect(ct);
+    }, ct).WaitAsync(ct);
+
+    // Keep the synchronous bind off the dispatcher. Abort outstanding LDAP requests, including
+    // RootDSE and subsequent pages, even if the server hasn't sent a single entry yet.
+    private static SearchResponse Fetch(LdapConnection connection, SearchRequest request, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var pending = connection.BeginSendRequest(request, TimeSpan.FromSeconds(45),
+            PartialResultProcessing.NoPartialResultSupport, null, null);
+        // The UI can dispose its cancellation source while this worker unwinds.
+        using var ready = pending.AsyncWaitHandle;
+        while (!ready.WaitOne(100))
         {
-            _ = root.NativeObject; // forces the bind
+            if (!ct.IsCancellationRequested) continue;
+            try { connection.Abort(pending); }
+            catch (ArgumentException) { /* request already completed */ }
+            ct.ThrowIfCancellationRequested();
         }
-        catch (System.Runtime.InteropServices.COMException ex)
+        return (SearchResponse)connection.EndSendRequest(pending);
+    }
+
+    private IEnumerable<SearchResultEntry> Search(string? searchBase, string filter, string[] attributes, CancellationToken ct)
+    {
+        using var connection = Connect(ct);
+        var baseDn = searchBase?.Trim();
+        if (string.IsNullOrEmpty(baseDn))
         {
-            throw new InvalidOperationException($"Domain sign-in failed: {ex.Message.Trim()}", ex);
+            var root = Fetch(connection, new SearchRequest("", "(objectClass=*)", SearchScope.Base,
+                "defaultNamingContext"), ct);
+            baseDn = root.Entries.Count == 0 ? "" : Get(root.Entries[0], "defaultNamingContext");
+            if (string.IsNullOrEmpty(baseDn)) throw new InvalidOperationException("defaultNamingContext not found.");
         }
-    }, ct);
+
+        var request = new SearchRequest(baseDn, filter, SearchScope.Subtree, attributes)
+        {
+            TimeLimit = TimeSpan.FromSeconds(30)
+        };
+        var page = new PageResultRequestControl(1000);
+        request.Controls.Add(page);
+        do
+        {
+            var response = Fetch(connection, request, ct);
+            foreach (SearchResultEntry entry in response.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                yield return entry;
+            }
+            page.Cookie = response.Controls.OfType<PageResultResponseControl>().FirstOrDefault()?.Cookie ?? [];
+        } while (page.Cookie.Length > 0);
+    }
 
     public Task<IReadOnlyList<AdComputer>> FindServersAsync(string? searchBase, string? nameFilter, AdDeviceType deviceType, CancellationToken ct) =>
         Task.Run<IReadOnlyList<AdComputer>>(() =>
         {
-            using var rootDse = Entry("RootDSE");
-            var baseDn = string.IsNullOrWhiteSpace(searchBase)
-                ? rootDse.Properties["defaultNamingContext"].Value?.ToString() ?? throw new InvalidOperationException("defaultNamingContext not found.")
-                : searchBase.Trim();
-
-            using var root = Entry(baseDn);
-            using var searcher = new DirectorySearcher(root, BuildFilter(nameFilter, deviceType), Properties, SearchScope.Subtree)
-            {
-                PageSize = 1000,
-                CacheResults = false,
-                ReferralChasing = ReferralChasingOption.None,
-                ServerTimeLimit = TimeSpan.FromSeconds(45),
-                ClientTimeout = TimeSpan.FromSeconds(60),
-            };
-
             var result = new List<AdComputer>();
-            using var found = searcher.FindAll();
-            foreach (SearchResult r in found)
+            foreach (var r in Search(searchBase, BuildFilter(nameFilter, deviceType), Properties, ct))
             {
-                ct.ThrowIfCancellationRequested();
                 result.Add(new AdComputer(
-                    Get(r, "name"),
-                    Get(r, "dNSHostName"),
-                    Get(r, "operatingSystem"),
-                    Get(r, "operatingSystemVersion"),
-                    Get(r, "distinguishedName"),
-                    r.Properties["lastLogonTimestamp"] is { Count: > 0 } ts && ts[0] is long ft && ft > 0
-                        ? DateTime.FromFileTime(ft) : null,
+                    Get(r, "name"), Get(r, "dNSHostName"), Get(r, "operatingSystem"),
+                    Get(r, "operatingSystemVersion"), Get(r, "distinguishedName"),
+                    long.TryParse(Get(r, "lastLogonTimestamp"), out var ft) && ft > 0 ? DateTime.FromFileTime(ft) : null,
                     Get(r, "description")));
             }
             return result.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList();
-        }, ct);
+        }, ct).WaitAsync(ct);
 
     public Task<IReadOnlyList<string>> FindContainersAsync(AdDeviceType deviceType, IProgress<int>? progress, CancellationToken ct) =>
         Task.Run<IReadOnlyList<string>>(() =>
         {
-            using var rootDse = Entry("RootDSE");
-            var baseDn = rootDse.Properties["defaultNamingContext"].Value?.ToString()
-                ?? throw new InvalidOperationException("defaultNamingContext not found.");
-
-            using var root = Entry(baseDn);
-            using var searcher = new DirectorySearcher(root, BuildFilter(null, deviceType), ["distinguishedName"], SearchScope.Subtree)
-            {
-                PageSize = 1000,
-                CacheResults = false,
-                ReferralChasing = ReferralChasingOption.None,
-                ServerTimeLimit = TimeSpan.FromSeconds(30),
-                ClientTimeout = TimeSpan.FromSeconds(45),
-            };
-
             var containers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            using var found = searcher.FindAll();
-            foreach (SearchResult r in found)
+            foreach (var r in Search(null, BuildFilter(null, deviceType), ["distinguishedName"], ct))
             {
-                ct.ThrowIfCancellationRequested();
-                var dn = Get(r, "distinguishedName");
-                if (string.IsNullOrEmpty(dn)) continue;
-                var container = AdComputer.ParentContainer(dn);
+                var container = AdComputer.ParentContainer(Get(r, "distinguishedName"));
                 if (!string.IsNullOrWhiteSpace(container) && containers.Add(container))
                     progress?.Report(containers.Count);
             }
             return containers.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
-        }, ct);
+        }, ct).WaitAsync(ct);
 
     internal static string BuildFilter(string? nameFilter, AdDeviceType deviceType = AdDeviceType.Servers)
     {
@@ -159,6 +179,8 @@ public sealed class AdServerDirectory : IServerDirectory
         return sb.ToString();
     }
 
-    private static string Get(SearchResult r, string name) =>
-        r.Properties[name] is { Count: > 0 } v ? v[0]?.ToString() ?? "" : "";
+    private static string Get(SearchResultEntry r, string name) =>
+        r.Attributes[name] is { Count: > 0 } v && v.GetValues(typeof(string)) is string[] { Length: > 0 } vals
+            ? vals[0] ?? ""
+            : "";
 }

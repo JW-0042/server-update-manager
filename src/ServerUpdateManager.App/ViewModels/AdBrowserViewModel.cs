@@ -16,18 +16,20 @@ public sealed partial class AdBrowserViewModel : ObservableObject
     private List<AdComputer> _all = [];
     private List<AdComputer> _selected = [];
     private CancellationTokenSource? _searchCts;
+    private readonly string _cacheFile;
 
     public AdBrowserViewModel(AppServices services, MainViewModel main)
     {
         _services = services;
         _main = main;
+        _cacheFile = services.Paths.AdCacheFile(services.Credential.Domain, services.Credential.UserName);
         _searchBase = services.Settings.SearchBase;
         _hideInactive = true;
         _selectedDeviceType = DeviceTypes.FirstOrDefault(d => d.Value == services.Settings.AdDeviceType) ?? DeviceTypes[0];
         TargetGroup = main.Groups.FirstOrDefault();
 
         // Show the last result at once; a new search refreshes it.
-        _all = JsonFile.Load(services.Paths.AdCacheFile, () => new List<AdComputer>());
+        _all = JsonFile.Load(_cacheFile, () => new List<AdComputer>());
         PopulateOusFromResults();
         ApplyFilter();
         if (_all.Count > 0) Status = $"From cache: {_all.Count} devices. Search reloads them from AD.";
@@ -90,10 +92,15 @@ public sealed partial class AdBrowserViewModel : ObservableObject
         Status = "Loading OUs from AD…";
         using var cts = new CancellationTokenSource();
         _searchCts = cts;
-        var progress = new Progress<int>(count => Status = $"Loading OUs from AD… ({count} found)");
+        var progress = new Progress<int>(count =>
+        {
+            if (ReferenceEquals(_searchCts, cts) && !cts.IsCancellationRequested)
+                Status = $"Loading OUs from AD… ({count} found)";
+        });
         try
         {
             var ous = await _services.Directory.FindContainersAsync(SelectedDeviceType.Value, progress, cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
             SetAvailableOus(ous);
             Status = $"Loaded {AvailableOus.Count} OUs from AD";
         }
@@ -136,8 +143,10 @@ public sealed partial class AdBrowserViewModel : ObservableObject
         try
         {
             // The name filter is applied locally, so one AD query serves every later filter.
-            _all = (await _services.Directory.FindServersAsync(SearchBase, null, SelectedDeviceType.Value, cts.Token)).ToList();
-            JsonFile.Save(_services.Paths.AdCacheFile, _all);
+            var found = await _services.Directory.FindServersAsync(SearchBase, null, SelectedDeviceType.Value, cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            _all = found.ToList();
+            JsonFile.Save(_cacheFile, _all);
             _services.Settings.SearchBase = (SearchBase ?? "").Trim();
             _services.Settings.AdDeviceType = SelectedDeviceType.Value;
             _services.SaveSettings();

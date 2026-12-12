@@ -47,7 +47,7 @@ public sealed class AppSettings
     public int OperationTimeoutSeconds { get; set; } = 120;
     public int InstallTimeoutMinutes { get; set; } = 120;
     public int RebootTimeoutMinutes { get; set; } = 20;
-    public int InstallPollSeconds { get; set; } = 20;
+    public int InstallPollSeconds { get; set; } = 10;
     public int HideInactiveDays { get; set; } = 90;
     public bool DetectIis { get; set; }
     public bool CheckIis2Bleed { get; set; }

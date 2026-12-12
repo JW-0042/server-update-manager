@@ -6,8 +6,7 @@ using ServerUpdateManager.Core.Models;
 namespace ServerUpdateManager.Core.Remoting;
 
 /// <summary>
-/// CIM over WS-Man (WinRM) using Microsoft.Management.Infrastructure. Nothing runs as a script on the
-/// server, so the server's PowerShell version does not matter: WinRM serves the WMI calls directly.
+/// CIM over WS-Man (WinRM). The ConfigMgr fallback invokes Windows PowerShell on the target.
 /// </summary>
 public sealed class CimRemoteServerService : IRemoteServerService
 {
@@ -197,6 +196,37 @@ internal sealed class CimServerConnection : IServerConnection
     private List<CimInstance> QueryUpdates(CancellationToken ct) =>
         Query(ClientSdk, "SELECT * FROM CCM_SoftwareUpdate WHERE ComplianceState = 0", ct);
 
+    public Task<IReadOnlySet<string>> GetInstalledUpdateIdsAsync(CancellationToken ct) => Run<IReadOnlySet<string>>(() =>
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Collect(string ns, string query, string property)
+        {
+            var rows = Query(ns, query, ct);
+            try
+            {
+                foreach (var row in rows)
+                {
+                    var id = Cim.Str(row, property);
+                    if (!string.IsNullOrWhiteSpace(id)) ids.Add(id);
+                }
+            }
+            finally { rows.ForEach(i => i.Dispose()); }
+        }
+
+        Collect(ClientSdk, "SELECT UpdateID FROM CCM_SoftwareUpdate WHERE ComplianceState = 1", "UpdateID");
+        // Some client versions remove completed deployments from ClientSDK entirely.
+        try
+        {
+            Collect(@"root\ccm\SoftwareUpdates\UpdatesStore",
+                "SELECT UniqueId FROM CCM_UpdateStatus WHERE Status = 'Installed'", "UniqueId");
+        }
+        catch (CimException ex) when (ex.NativeErrorCode is NativeErrorCode.InvalidNamespace or NativeErrorCode.InvalidClass or NativeErrorCode.NotFound)
+        {
+            // Only explicit ClientSDK positives can be trusted on this client.
+        }
+        return ids;
+    }, ct);
+
     public Task<IReadOnlyList<InstalledUpdateInfo>> GetRecentInstalledUpdatesAsync(int count, CancellationToken ct) =>
         Run<IReadOnlyList<InstalledUpdateInfo>>(() =>
         {
@@ -233,7 +263,7 @@ internal sealed class CimServerConnection : IServerConnection
                 };
                 using var opts = Options(ct);
                 using var result = _session.InvokeMethod(ClientSdk, "CCM_SoftwareUpdatesManager", "InstallUpdates", args, opts);
-                return Cim.ToUInt(result.ReturnValue?.Value);
+                return RequireReturnCode(result.ReturnValue?.Value, "InstallUpdates");
             }
             catch (CimException ex) when (!ct.IsCancellationRequested && ShouldFallbackToLocalInvoke(ex))
             {
@@ -262,6 +292,11 @@ internal sealed class CimServerConnection : IServerConnection
             using var opts = Options(ct);
             using var r = _session.InvokeMethod(ClientSdk, "CCM_ClientUtilities", "DetermineIfRebootPending",
                 emptyArgs, opts);
+            if (r.ReturnValue?.Value is not null)
+            {
+                var rv = Cim.ToUInt(r.ReturnValue.Value);
+                if (rv != 0) throw new RemoteOperationException($"DetermineIfRebootPending returned 0x{rv:X8}.");
+            }
             ccmPending = Cim.ToBool(r.OutParameters["RebootPending"]?.Value);
             ccmHard = Cim.ToBool(r.OutParameters["IsHardRebootPending"]?.Value);
             deadline = Cim.ToDate(r.OutParameters["RebootDeadline"]?.Value);
@@ -286,7 +321,12 @@ internal sealed class CimServerConnection : IServerConnection
         };
         using var opts = Options(ct);
         using var r = _session.InvokeMethod(Cimv2, "StdRegProv", "EnumKey", args, opts);
-        return Cim.ToUInt(r.ReturnValue?.Value) == 0;
+        return RequireReturnCode(r.ReturnValue?.Value, "EnumKey") switch
+        {
+            0 => true,
+            2 or 3 => false,
+            var code => throw new RemoteOperationException($"Cannot verify pending restart (registry error {code}).")
+        };
     }
 
     private bool RegistryMultiStringHasValue(string key, string value, CancellationToken ct)
@@ -356,7 +396,7 @@ internal sealed class CimServerConnection : IServerConnection
         catch (CimException ex) when (!ct.IsCancellationRequested && ShouldFallbackToLocalInvoke(ex))
         {
             // Fall back to invoking TriggerSchedule locally on the target server via Win32_Process.Create.
-            RunLocalPowerShell(BuildTriggerScheduleScript(scheduleId), ct);
+            RunLocalPowerShell(BuildTriggerScheduleScript(scheduleId), ct, allowVoidReturn: true);
             return true;
         }
     }, ct);
@@ -364,9 +404,12 @@ internal sealed class CimServerConnection : IServerConnection
     private static bool ShouldFallbackToLocalInvoke(CimException ex) =>
         ex.NativeErrorCode is not (NativeErrorCode.AccessDenied or NativeErrorCode.InvalidNamespace or NativeErrorCode.InvalidClass);
 
-    private void RunLocalPowerShell(string script, CancellationToken ct)
+    private void RunLocalPowerShell(string script, CancellationToken ct, bool allowVoidReturn = false)
     {
-        var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+        // Win32_Process.Create only acknowledges startup. Use a unique, volatile result key
+        // restricted by the HKLM software ACL, then remove it via the same CIM session.
+        var key = $@"SOFTWARE\SUM-{Guid.NewGuid():N}";
+        var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(WrapScript(script, key, allowVoidReturn)));
         var cmd = $"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand {encoded}";
 
         uint pid;
@@ -377,24 +420,87 @@ internal sealed class CimServerConnection : IServerConnection
         using (var opts = Options(ct))
         using (var r = _session.InvokeMethod(Cimv2, "Win32_Process", "Create", args, opts))
         {
-            var rv = Cim.ToUInt(r.ReturnValue?.Value);
+            var rv = RequireReturnCode(r.ReturnValue?.Value, "Win32_Process.Create");
             if (rv != 0)
                 throw new RemoteOperationException($"Win32_Process.Create failed with code {rv}.");
             pid = Cim.ToUInt(r.OutParameters["ProcessId"]?.Value);
         }
 
-        if (pid == 0) return;
-
-        // Wait briefly for the short-lived local PowerShell invocation to complete.
-        var deadline = DateTime.UtcNow.AddSeconds(60);
-        while (DateTime.UtcNow < deadline)
+        if (pid == 0) throw new RemoteOperationException("PowerShell did not return a process ID.");
+        try
         {
-            if (ct.WaitHandle.WaitOne(500)) ct.ThrowIfCancellationRequested();
-            var running = Query(Cimv2, $"SELECT ProcessId FROM Win32_Process WHERE ProcessId = {pid}", ct);
-            var alive = running.Count > 0;
-            running.ForEach(i => i.Dispose());
-            if (!alive) break;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            try
+            {
+                var token = timeout.Token;
+                while (true)
+                {
+                    if (token.WaitHandle.WaitOne(500)) token.ThrowIfCancellationRequested();
+                    var running = Query(Cimv2, $"SELECT ProcessId FROM Win32_Process WHERE ProcessId = {pid}", token);
+                    running.ForEach(i => i.Dispose());
+                    if (running.Count == 0) break;
+                }
+                using var args = new CimMethodParametersCollection
+                {
+                    CimMethodParameter.Create("hDefKey", HKLM, CimType.UInt32, CimFlags.In),
+                    CimMethodParameter.Create("sSubKeyName", key, CimType.String, CimFlags.In),
+                    CimMethodParameter.Create("sValueName", "Result", CimType.String, CimFlags.In),
+                };
+                using var readOptions = Options(token);
+                using var read = _session.InvokeMethod(Cimv2, "StdRegProv", "GetStringValue", args, readOptions);
+                var code = RequireReturnCode(read.ReturnValue?.Value, "GetStringValue");
+                if (code != 0)
+                    throw new RemoteOperationException($"PowerShell result unavailable (registry error {code}). SCCM outcome unknown.");
+                ValidateFallbackResult(read.OutParameters["sValue"]?.Value as string);
+            }
+            catch (Exception ex) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                throw new RemoteOperationException("PowerShell timed out after 60 seconds. SCCM outcome unknown.", ex);
+            }
         }
+        finally
+        {
+            try
+            {
+                using var cleanup = new CimMethodParametersCollection
+                {
+                    CimMethodParameter.Create("hDefKey", HKLM, CimType.UInt32, CimFlags.In),
+                    CimMethodParameter.Create("sSubKeyName", key, CimType.String, CimFlags.In),
+                };
+                using var opts = new CimOperationOptions { Timeout = TimeSpan.FromSeconds(5) };
+                using var result = _session.InvokeMethod(Cimv2, "StdRegProv", "DeleteKey", cleanup, opts);
+            }
+            catch (CimException) { /* Volatile key also expires at reboot. */ }
+        }
+    }
+
+    private static uint RequireReturnCode(object? value, string method) =>
+        value is null ? throw new RemoteOperationException($"{method} did not return a result.") : Cim.ToUInt(value);
+
+    internal static void ValidateFallbackResult(string? result)
+    {
+        if (result != "OK")
+            throw new RemoteOperationException($"SCCM PowerShell fallback failed: {result ?? "no result returned"}");
+    }
+
+    internal static string WrapScript(string script, string key, bool allowVoidReturn = false)
+    {
+        var check = allowVoidReturn
+            ? "if ($null -ne $result -and $null -ne $result.ReturnValue -and $result.ReturnValue -ne 0) { throw ('SCCM error 0x{0:X8}' -f $result.ReturnValue) }"
+            : "if ($null -eq $result -or $null -eq $result.ReturnValue) { throw 'No SCCM return code' }; if ($result.ReturnValue -ne 0) { throw ('SCCM error 0x{0:X8}' -f $result.ReturnValue) }";
+        return $$"""
+            $ErrorActionPreference = 'Stop'
+            $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('{{key}}', [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
+            try {
+                $result = & { {{script}} }
+                {{check}}
+                $key.SetValue('Result', 'OK')
+            } catch {
+                $key.SetValue('Result', 'Error: ' + $_.Exception.Message)
+                exit 1
+            } finally { $key.Dispose() }
+            """;
     }
 
     internal static string BuildInstallUpdatesScript(IEnumerable<string> updateIds)
@@ -402,13 +508,13 @@ internal sealed class CimServerConnection : IServerConnection
         var quoted = string.Join(",", updateIds.Select(id => "'" + id.Replace("'", "''") + "'"));
         return $"$ids = @({quoted}); " +
                "$u = @(Get-CimInstance -Namespace 'root\\ccm\\ClientSDK' -ClassName 'CCM_SoftwareUpdate' -Filter 'ComplianceState = 0' | Where-Object { $ids -contains $_.UpdateID }); " +
-               "if ($u.Count -gt 0) { Invoke-CimMethod -Namespace 'root\\ccm\\ClientSDK' -ClassName 'CCM_SoftwareUpdatesManager' -MethodName 'InstallUpdates' -Arguments @{ CCMUpdates = [CimInstance[]]$u } | Out-Null }";
+               "if ($u.Count -eq 0) { @{ ReturnValue = 0 } } else { Invoke-CimMethod -Namespace 'root\\ccm\\ClientSDK' -ClassName 'CCM_SoftwareUpdatesManager' -MethodName 'InstallUpdates' -Arguments @{ CCMUpdates = [CimInstance[]]$u } }";
     }
 
     internal static string BuildTriggerScheduleScript(string scheduleId)
     {
         var quoted = "'" + scheduleId.Replace("'", "''") + "'";
-        return $"Invoke-CimMethod -Namespace 'root\\ccm' -ClassName 'SMS_Client' -MethodName 'TriggerSchedule' -Arguments @{{ sScheduleID = {quoted} }} | Out-Null";
+        return $"Invoke-CimMethod -Namespace 'root\\ccm' -ClassName 'SMS_Client' -MethodName 'TriggerSchedule' -Arguments @{{ sScheduleID = {quoted} }}";
     }
 
     public void Dispose() => _session.Dispose();

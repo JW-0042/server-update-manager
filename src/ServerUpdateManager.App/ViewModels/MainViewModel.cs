@@ -29,6 +29,7 @@ public sealed partial class MainViewModel : ObservableObject
     private List<GroupViewModel> _selectedGroups = [];
     private List<ServerRowViewModel> _selectedServers = [];
     private int _activeJobCount;
+    private bool _emptyRestartSelection;
 
     public MainViewModel(AppServices services)
     {
@@ -120,6 +121,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         get
         {
+            if (_emptyRestartSelection) return "No pending restarts. Select servers to restart. Other actions target all available servers shown.";
             var all = Targets();
             var busy = all.Count(r => _locks.IsLocked(r.Host));
             var free = all.Count - busy;
@@ -171,6 +173,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     public void SetSelectedGroups(IEnumerable<GroupViewModel> groups)
     {
+        _emptyRestartSelection = false;
         _selectedGroups = groups.ToList();
         RefreshServers();
     }
@@ -178,6 +181,7 @@ public sealed partial class MainViewModel : ObservableObject
     public void SetSelectedServers(IEnumerable<ServerRowViewModel> rows)
     {
         _selectedServers = rows.ToList();
+        if (_selectedServers.Count > 0) _emptyRestartSelection = false;
         NotifyJobStateChanged();
         RemoveFromGroupCommand.NotifyCanExecuteChanged();
     }
@@ -199,8 +203,15 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void SelectPendingReboot() =>
-        SelectRowsRequested?.Invoke(Servers.Where(s => s.RebootPending).ToList());
+    private void SelectPendingReboot()
+    {
+        var pending = Servers.Where(s => s.RebootPending).ToList();
+        _emptyRestartSelection = pending.Count == 0;
+        SelectRowsRequested?.Invoke(pending);
+        NotifyJobStateChanged();
+        if (_emptyRestartSelection)
+            Dialogs.ShowError("No servers report a pending restart. Run Check restart or select servers manually.");
+    }
 
     [RelayCommand]
     private void ShowDetail(ServerRowViewModel? row)
@@ -315,6 +326,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     // ---------- server actions ----------
 
+    private sealed class InstallOutcomeException(string summary) : RemoteOperationException(summary);
+
     private bool CanRunJob() => AvailableTargets().Count > 0;
 
     [RelayCommand(CanExecute = nameof(CanRunJob), AllowConcurrentExecutions = true)]
@@ -334,7 +347,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (targets.Count == 0) return Task.CompletedTask;
         if (!Dialogs.Confirm("Install updates",
                 $"Install all updates that Software Center offers on {targets.Count} servers?\n\n" +
-                "Installation starts now, also outside maintenance windows. Servers are not restarted."))
+                "SUM requests installation now. ConfigMgr policies may defer updates. SUM does not initiate a restart."))
             return Task.CompletedTask;
 
         return RunJobAsync("Install", async (row, ct) =>
@@ -343,12 +356,17 @@ public sealed partial class MainViewModel : ObservableObject
             var r = await _services.Operations.InstallAllAsync(row.Host, progress, ct);
             row.ApplyStatus(await _services.Operations.ScanAsync(row.Host, ct));
 
-            var summary = r.Requested == 0 && r.NeedReboot == 0
+            var summary = r.Requested == 0
                 ? "No updates to install"
-                : $"Installed {r.Installed}/{r.Requested}, pending restart {r.NeedReboot}, failed {r.Failed}, blocked {r.Blocked}";
-            if (r.TimedOut) summary += ", timed out";
+                : $"Installed {r.Installed}/{r.Requested}, pending restart {r.NeedReboot}, failed {r.Failed}, blocked {r.Blocked}, unverified {r.Unverified}";
+            if (r.Unverified > 0)
+            {
+                var unknown = r.FinalState.Where(u => u.IsUnverified);
+                summary += " (" + string.Join(", ", unknown.Select(u => string.IsNullOrEmpty(u.Kb) ? u.UpdateId : u.Kb)) + ")";
+            }
+            if (r.TimedOut) summary += ", monitoring timed out. SCCM may still be installing. Check status before restarting.";
             row.Message = summary;
-            if (r.Failed > 0 || r.Blocked > 0 || r.TimedOut) throw new RemoteOperationException(summary);
+            if (r.Failed > 0 || r.Blocked > 0 || r.Unverified > 0 || r.TimedOut) throw new InstallOutcomeException(summary);
             return summary;
         }, targets);
     }
@@ -357,13 +375,16 @@ public sealed partial class MainViewModel : ObservableObject
     private Task CheckReboot() => RunJobAsync("Check restart", async (row, ct) =>
     {
         var result = await _services.Operations.GetRebootStatusAsync(row.Host, ct);
-        row.ApplyReboot(result.Reboot, result.Transport);
+        row.ApplyRebootCheck(result);
         return row.RebootText;
     });
 
-    [RelayCommand(CanExecute = nameof(CanRunJob), AllowConcurrentExecutions = true)]
+    private bool CanRestart() => !_emptyRestartSelection && CanRunJob();
+
+    [RelayCommand(CanExecute = nameof(CanRestart), AllowConcurrentExecutions = true)]
     private Task Restart()
     {
+        if (!CanRestart()) return Task.CompletedTask;
         var targets = AvailableTargets();
         if (targets.Count == 0) return Task.CompletedTask;
         var list = string.Join("\n", targets.Take(25).Select(t => "  " + t.Host)) + (targets.Count > 25 ? $"\n  … and {targets.Count - 25} more" : "");
@@ -466,11 +487,13 @@ public sealed partial class MainViewModel : ObservableObject
                 };
                 if (error is not null)
                 {
-                    row.SetError(error.Message);
+                    row.SetError(error.Message, error is InstallOutcomeException);
                     _services.Log.Write(op, row.Host, action, "ERROR: " + error.Message);
                 }
                 else if (outcome != JobItemOutcome.Succeeded)
                 {
+                    if (outcome == JobItemOutcome.Canceled)
+                        row.SetError("Monitoring canceled. Run Check status to refresh server data.");
                     _services.Log.Write(op, row.Host, action, row.JobState);
                 }
 
@@ -533,6 +556,7 @@ public sealed partial class MainViewModel : ObservableObject
         public void Report(OperationProgress value)
         {
             row.Message = value.Message;
+            if (value.Updates is { } updates) row.ApplyUpdateProgress(updates);
             if (value.Percent is int p)
             {
                 row.HasProgress = true;

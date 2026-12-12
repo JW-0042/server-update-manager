@@ -3,11 +3,13 @@ using ServerUpdateManager.Core.Models;
 namespace ServerUpdateManager.Core.Remoting;
 
 /// <summary>Progress reported by a long server operation, shown in the server's row.</summary>
-public sealed record OperationProgress(string Message, int? Percent = null);
+public sealed record OperationProgress(string Message, int? Percent = null,
+    IReadOnlyList<SoftwareUpdateInfo>? Updates = null);
 
-public sealed record RebootCheckResult(WinRmTransport Transport, RebootStatus Reboot);
+public sealed record RebootCheckResult(WinRmTransport Transport, RebootStatus Reboot,
+    IReadOnlyList<SoftwareUpdateInfo>? Updates, PatchResult? Cve2026105519);
 
-public sealed record InstallResult(int Requested, int Installed, int NeedReboot, int Failed, int Blocked, bool TimedOut,
+public sealed record InstallResult(int Requested, int Installed, int NeedReboot, int Failed, int Blocked, int Unverified, bool TimedOut,
     IReadOnlyList<SoftwareUpdateInfo> FinalState);
 
 /// <summary>
@@ -35,7 +37,7 @@ public sealed class ServerOperations
         var os = await c.GetOperatingSystemAsync(ct).ConfigureAwait(false);
         var ccm = await c.GetCcmExecStateAsync(ct).ConfigureAwait(false);
         var updates = ccm is null ? [] : await c.GetUpdatesAsync(ct).ConfigureAwait(false);
-        var reboot = await c.GetRebootStatusAsync(ct).ConfigureAwait(false);
+        var reboot = (await c.GetRebootStatusAsync(ct).ConfigureAwait(false)).WithUpdates(updates);
         var checkAnyCve = settings.CheckIis2Bleed || settings.CheckNemesIis || settings.CheckCve2026105519;
         var allInstalled = await c.GetRecentInstalledUpdatesAsync(checkAnyCve ? 0 : 5, ct).ConfigureAwait(false);
         var recentInstalled = allInstalled.Take(5).ToList();
@@ -55,7 +57,38 @@ public sealed class ServerOperations
     public async Task<RebootCheckResult> GetRebootStatusAsync(string host, CancellationToken ct)
     {
         using var c = await _remote.ConnectAsync(host, ct).ConfigureAwait(false);
-        return new RebootCheckResult(c.Transport, await c.GetRebootStatusAsync(ct).ConfigureAwait(false));
+        var reboot = await c.GetRebootStatusAsync(ct).ConfigureAwait(false);
+        var ccm = await c.GetCcmExecStateAsync(ct).ConfigureAwait(false);
+        IReadOnlyList<SoftwareUpdateInfo>? updates = null;
+        if (string.Equals(ccm, "Running", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                updates = await c.GetUpdatesAsync(ct).ConfigureAwait(false);
+                reboot = reboot.WithUpdates(updates);
+            }
+            catch (RemoteOperationException) when (!ct.IsCancellationRequested)
+            {
+                // A broken/restarting ConfigMgr client must not hide Windows pending-reboot checks.
+            }
+        }
+
+        PatchResult? patch = null;
+        if (_settings().CheckCve2026105519)
+        {
+            try
+            {
+                var os = await c.GetOperatingSystemAsync(ct).ConfigureAwait(false);
+                var installed = await c.GetRecentInstalledUpdatesAsync(0, ct).ConfigureAwait(false);
+                patch = CvePatchEvaluator.Evaluate(installed, os, reboot, false, false, true).Cve2026105519Patched;
+            }
+            catch (RemoteOperationException) when (!ct.IsCancellationRequested)
+            {
+                // Missing optional patch evidence must not hide a successful reboot check.
+                patch = PatchResult.Unknown;
+            }
+        }
+        return new RebootCheckResult(c.Transport, reboot, updates, patch);
     }
 
     /// <summary>Asks the ConfigMgr client to rescan and re-evaluate update deployments.</summary>
@@ -89,13 +122,14 @@ public sealed class ServerOperations
             await EnsureCcmRunningAsync(c, ct).ConfigureAwait(false);
             progress?.Report(new("Checking updates"));
             var updates = await c.GetUpdatesAsync(ct).ConfigureAwait(false);
+            progress?.Report(new("Checking updates", Updates: updates));
             var toInstall = updates.Where(u => u.EvaluationState.IsInstallable()).ToList();
             var alreadyRunning = updates.Where(u => u.EvaluationState.IsInProgress()).ToList();
 
             if (toInstall.Count == 0 && alreadyRunning.Count == 0)
             {
                 progress?.Report(new("No updates to install", 100));
-                return Summarize(0, updates, timedOut: false);
+                return Summarize(updates.Count, updates, timedOut: false);
             }
 
             if (toInstall.Count > 0)
@@ -106,7 +140,11 @@ public sealed class ServerOperations
                     throw new RemoteOperationException($"InstallUpdates returned error 0x{rv:X8}.");
             }
 
-            var tracked = new HashSet<string>(toInstall.Concat(alreadyRunning).Select(u => u.UpdateId), StringComparer.OrdinalIgnoreCase);
+            var tracked = updates.Select(u => u.UpdateId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var confirmed = updates.Where(u => u.EvaluationState == UpdateEvaluationState.InstallComplete)
+                .Select(u => u.UpdateId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            const int verificationRetries = 3;
+            var verificationPolls = 0;
             // Updates that were already in Error before we retried them get one grace poll to transition out of Error.
             var retriedFromError = new HashSet<string>(
                 toInstall.Where(u => u.EvaluationState == UpdateEvaluationState.Error).Select(u => u.UpdateId),
@@ -132,7 +170,40 @@ public sealed class ServerOperations
                     polled = await c.GetUpdatesAsync(ct).ConfigureAwait(false);
                 }
 
-                var current = polled.Where(u => tracked.Contains(u.UpdateId)).ToList();
+                var byId = new Dictionary<string, SoftwareUpdateInfo>(StringComparer.OrdinalIgnoreCase);
+                foreach (var u in polled) byId[u.UpdateId] = u;
+                // A missing entry can also mean withdrawn, not applicable or unknown.
+                // Keep the entire original batch, including pre-existing blockers and reboot requests.
+                if (tracked.Any(id => !byId.ContainsKey(id) && !confirmed.Contains(id)))
+                {
+                    IReadOnlySet<string> installed;
+                    try
+                    {
+                        installed = await c.GetInstalledUpdateIdsAsync(ct).ConfigureAwait(false);
+                    }
+                    catch (RemoteOperationException)
+                    {
+                        c.Dispose();
+                        c = null;
+                        c = await _remote.ConnectAsync(host, ct).ConfigureAwait(false);
+                        installed = await c.GetInstalledUpdateIdsAsync(ct).ConfigureAwait(false);
+                    }
+                    confirmed.UnionWith(tracked.Where(id => !byId.ContainsKey(id) && IsUpdateIdConfirmed(id, installed)));
+                }
+                var current = updates.Select(original =>
+                {
+                    if (byId.TryGetValue(original.UpdateId, out var item))
+                    {
+                        if (item.EvaluationState == UpdateEvaluationState.InstallComplete)
+                            confirmed.Add(original.UpdateId);
+                        else
+                            confirmed.Remove(original.UpdateId);
+                        return item;
+                    }
+                    return confirmed.Contains(original.UpdateId)
+                        ? original with { EvaluationState = UpdateEvaluationState.InstallComplete, PercentComplete = 100, ErrorCode = 0 }
+                        : original with { EvaluationState = UpdateEvaluationState.Unverified, PercentComplete = 0, ErrorCode = 0 };
+                }).ToList();
 
                 // None/Available = the client has not picked the update up yet; Error after the request is final
                 // (except on the very first poll for an update that was already in Error before we retried it).
@@ -141,17 +212,24 @@ public sealed class ServerOperations
                     || (u.EvaluationState == UpdateEvaluationState.Error && retriedFromError.Contains(u.UpdateId))).ToList();
                 retriedFromError.Clear();
 
-                var percent = tracked.Count == 0 ? 100 : (int)((tracked.Count - running.Count) * 100.0 / tracked.Count
-                    + running.Sum(u => u.PercentComplete) / (double)tracked.Count);
-                progress?.Report(new(
-                    running.Count == 0 ? "Installation finished" : $"Installing: {tracked.Count - running.Count}/{tracked.Count} done",
-                    Math.Clamp(percent, 0, 100)));
+                // ClientSDK may briefly omit an update before its next state becomes visible.
+                // Keep the lock and poll without submitting another installation request.
+                var missing = current.Count(u => u.EvaluationState == UpdateEvaluationState.Unverified);
+                if (running.Count > 0 || missing == 0) verificationPolls = 0;
+                var verifying = running.Count == 0 && missing > 0 && verificationPolls < verificationRetries;
+                if (verifying) verificationPolls++;
+                var done = tracked.Count - running.Count - missing;
+                var percent = (int)((done * 100.0 + running.Sum(u => u.PercentComplete)) / tracked.Count);
+                var message = running.Count > 0 ? $"Installing: {done}/{tracked.Count} done"
+                    : verifying ? $"Verifying {missing} missing update(s) ({verificationPolls}/{verificationRetries})"
+                    : missing > 0 ? $"Could not verify {missing} update(s)" : "Installation finished";
+                progress?.Report(new(message, Math.Clamp(percent, 0, 100), current));
 
-                if (running.Count == 0)
-                    return Summarize(tracked.Count, current, timedOut: false, missingAsInstalled: tracked.Count - current.Count);
+                if (running.Count == 0 && !verifying)
+                    return Summarize(tracked.Count, current, timedOut: false);
 
-                if (_time.GetUtcNow() > deadline)
-                    return Summarize(tracked.Count, current, timedOut: true, missingAsInstalled: tracked.Count - current.Count);
+                if (_time.GetUtcNow() >= deadline)
+                    return Summarize(tracked.Count, current, timedOut: true);
             }
         }
         finally
@@ -160,16 +238,36 @@ public sealed class ServerOperations
         }
     }
 
-    private static InstallResult Summarize(int requested, IReadOnlyList<SoftwareUpdateInfo> state, bool timedOut, int missingAsInstalled = 0)
+    /// <summary>
+    /// Matches CCM_SoftwareUpdate.UpdateID (e.g. "Site_&lt;guid&gt;/SUM_&lt;updateGuid&gt;") against both
+    /// full UpdateIDs (ClientSDK ComplianceState = 1) and bare UniqueIds (UpdatesStore CCM_UpdateStatus).
+    /// </summary>
+    internal static bool IsUpdateIdConfirmed(string updateId, IReadOnlySet<string> installedIds)
     {
-        // An update that disappeared from the ComplianceState = 0 list is compliant, i.e. installed.
-        var installed = missingAsInstalled + state.Count(u => u.EvaluationState == UpdateEvaluationState.InstallComplete);
+        if (MatchesIdVariant(updateId, installedIds)) return true;
+        var sumIdx = updateId.IndexOf("/SUM_", StringComparison.OrdinalIgnoreCase);
+        if (sumIdx >= 0 && MatchesIdVariant(updateId[(sumIdx + 5)..], installedIds)) return true;
+        var slash = updateId.LastIndexOf('/');
+        return slash >= 0 && slash < updateId.Length - 1 && MatchesIdVariant(updateId[(slash + 1)..], installedIds);
+    }
+
+    private static bool MatchesIdVariant(string id, IReadOnlySet<string> installedIds)
+    {
+        if (installedIds.Contains(id)) return true;
+        var bare = id.Trim('{', '}');
+        return installedIds.Contains(bare) || installedIds.Contains("{" + bare + "}");
+    }
+
+    private static InstallResult Summarize(int requested, IReadOnlyList<SoftwareUpdateInfo> state, bool timedOut)
+    {
+        var installed = state.Count(u => u.EvaluationState == UpdateEvaluationState.InstallComplete);
         return new InstallResult(
             requested,
             installed,
             state.Count(u => u.EvaluationState.NeedsReboot()),
             state.Count(u => u.EvaluationState == UpdateEvaluationState.Error),
             state.Count(u => u.EvaluationState.IsBlocked()),
+            state.Count(u => u.IsUnverified),
             timedOut,
             state);
     }

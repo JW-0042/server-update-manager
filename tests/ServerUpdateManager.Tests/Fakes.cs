@@ -43,6 +43,10 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
     public Queue<IReadOnlyList<SoftwareUpdateInfo>> UpdateSnapshots { get; } = new();
     private IReadOnlyList<SoftwareUpdateInfo> _last = [];
 
+    public HashSet<string> ConfirmedIds { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Task<IReadOnlySet<string>> GetInstalledUpdateIdsAsync(CancellationToken ct) =>
+        Task.FromResult<IReadOnlySet<string>>(ConfirmedIds);
+
     public List<IReadOnlyCollection<string>> InstallCalls { get; } = new();
     public uint InstallReturnValue { get; set; }
     public string? CcmExecState { get; set; } = "Running";

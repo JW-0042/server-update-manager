@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO;
 using ServerUpdateManager.Core.Directory;
 using ServerUpdateManager.Core.Jobs;
 using ServerUpdateManager.Core.Models;
@@ -159,13 +160,14 @@ public class ServerOperationsTests
         s.UpdateSnapshots.Enqueue([FakeServer.Update("KB1", Downloading, 50), FakeServer.Update("KB2", Installing), FakeServer.Update("KB3", WaitInstall)]);
         s.UpdateSnapshots.Enqueue([FakeServer.Update("KB1", PendingSoftReboot), FakeServer.Update("KB3", Error)]);
 
+        s.ConfirmedIds.Add("KB2");
         var progress = new List<OperationProgress>();
         var result = await Ops(s).InstallAllAsync(s.Host, new SyncProgress<OperationProgress>(progress.Add), CancellationToken.None);
 
         Assert.Single(s.InstallCalls);
         Assert.Equal(["KB1", "KB2", "KB3"], s.InstallCalls[0].Order());
         Assert.Equal(3, result.Requested);
-        Assert.Equal(1, result.Installed);   // KB2 left the list
+        Assert.Equal(1, result.Installed);   // KB2 confirmed installed
         Assert.Equal(1, result.NeedReboot);  // KB1
         Assert.Equal(1, result.Failed);      // KB3
         Assert.False(result.TimedOut);
@@ -267,6 +269,7 @@ public class ServerOperationsTests
         s.UpdateSnapshots.Enqueue([FakeServer.Update("KB1", Error)]);
         s.UpdateSnapshots.Enqueue([FakeServer.Update("KB1", Error)]);       // 1st poll: client has not picked it up yet
         s.UpdateSnapshots.Enqueue([FakeServer.Update("KB1", Installing)]);  // 2nd poll: now running
+        s.ConfirmedIds.Add("KB1");
         s.UpdateSnapshots.Enqueue([]);                                       // 3rd poll: installed
 
         var result = await Ops(s).InstallAllAsync(s.Host, null, CancellationToken.None);
@@ -281,6 +284,7 @@ public class ServerOperationsTests
     {
         var s = new FakeServer();
         s.UpdateSnapshots.Enqueue([FakeServer.Update("KB1", Available)]);
+        s.ConfirmedIds.Add("KB1");
         s.UpdateSnapshots.Enqueue([]);
 
         var ops = Ops(s);
@@ -345,22 +349,22 @@ public class ServerOperationsTests
         }, new InstantTimeProvider());
 
         var beforeReboot = await ops.ScanAsync(s.Host, CancellationToken.None);
-        Assert.True(beforeReboot.CvePatches!.Iis2BleedPatched);
-        Assert.True(beforeReboot.CvePatches.NemesIisPatched);
-        Assert.False(beforeReboot.CvePatches.Cve2026105519Patched); // Not rebooted yet!
+        Assert.Equal(PatchResult.Yes, beforeReboot.CvePatches!.Iis2BleedPatched);
+        Assert.Equal(PatchResult.Yes, beforeReboot.CvePatches.NemesIisPatched);
+        Assert.Equal(PatchResult.No, beforeReboot.CvePatches.Cve2026105519Patched); // Not rebooted yet!
 
         // After restart: no pending reboot and LastBootUpTime >= Dec 10
         s.Reboot = RebootStatus.NotPending;
-        s.BootTimes.Enqueue(new DateTime(2026, 12, 10, 22, 0, 0));
+        s.BootTimes.Enqueue(new DateTime(2026, 12, 11, 1, 0, 0));
 
         var afterReboot = await ops.ScanAsync(s.Host, CancellationToken.None);
-        Assert.True(afterReboot.CvePatches!.Iis2BleedPatched);
-        Assert.True(afterReboot.CvePatches.NemesIisPatched);
-        Assert.True(afterReboot.CvePatches.Cve2026105519Patched);
+        Assert.Equal(PatchResult.Yes, afterReboot.CvePatches!.Iis2BleedPatched);
+        Assert.Equal(PatchResult.Yes, afterReboot.CvePatches.NemesIisPatched);
+        Assert.Equal(PatchResult.Yes, afterReboot.CvePatches.Cve2026105519Patched);
     }
 
     [Fact]
-    public void CvePatchEvaluator_dec10_oob_also_satisfies_iis2bleed_and_unpatched_returns_false()
+    public void CvePatchEvaluator_dec10_oob_also_satisfies_iis2bleed_and_missing_evidence_returns_unknown()
     {
         var os = new OperatingSystemInfo("Windows Server 2022", "10.0.20348", new DateTime(2026, 12, 11));
         var res = CvePatchEvaluator.Evaluate(
@@ -368,9 +372,9 @@ public class ServerOperationsTests
             os, RebootStatus.NotPending,
             checkIis2Bleed: true, checkNemesIis: true, checkCve2026105519: true);
 
-        Assert.True(res.Iis2BleedPatched);    // Dec 10 OOB supersedes Dec 8 OS update
-        Assert.False(res.NemesIisPatched);    // .NET Framework update still missing
-        Assert.True(res.Cve2026105519Patched);
+        Assert.Equal(PatchResult.Yes, res.Iis2BleedPatched);    // Dec 10 OOB supersedes Dec 8 OS update
+        Assert.Equal(PatchResult.Unknown, res.NemesIisPatched);
+        Assert.Equal(PatchResult.Yes, res.Cve2026105519Patched);
     }
 
     [Fact]
@@ -468,6 +472,7 @@ public class ServerOperationsTests
             }
             return inner.GetUpdatesAsync(ct);
         }
+        public Task<IReadOnlySet<string>> GetInstalledUpdateIdsAsync(CancellationToken ct) => inner.GetInstalledUpdateIdsAsync(ct);
         public Task<IReadOnlyList<InstalledUpdateInfo>> GetRecentInstalledUpdatesAsync(int count, CancellationToken ct) =>
             inner.GetRecentInstalledUpdatesAsync(count, ct);
         public Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct) => inner.InstallUpdatesAsync(updateIds, ct);

@@ -11,7 +11,7 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBlock Text="Search in (OU, empty = whole domain):" VerticalAlignment="Center" Margin="0,0,6,0" />
-            <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding AvailableOus}"
+            <ComboBox Grid.Column="1" IsEditable="True" IsEnabled="{Binding IsSearching, Converter={StaticResource InvertBool}}" ItemsSource="{Binding AvailableOus}"
                       Text="{Binding SearchBase, UpdateSourceTrigger=PropertyChanged}"
                       ToolTip="Type an OU DN manually (e.g. OU=Servers,DC=corp,DC=example,DC=com) or click Load OUs to pick from a list" />
             <Button Grid.Column="2" Content="Load OUs" Command="{Binding LoadOusCommand}" Margin="6,0,0,0"
@@ -22,7 +22,7 @@
 
         <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
             <TextBlock Text="Type:" VerticalAlignment="Center" Margin="0,0,4,0" />
-            <ComboBox ItemsSource="{Binding DeviceTypes}" SelectedItem="{Binding SelectedDeviceType}" DisplayMemberPath="Label" Width="135" Margin="0,0,12,0" />
+            <ComboBox IsEnabled="{Binding IsSearching, Converter={StaticResource InvertBool}}" ItemsSource="{Binding DeviceTypes}" SelectedItem="{Binding SelectedDeviceType}" DisplayMemberPath="Label" Width="135" Margin="0,0,12,0" />
             <TextBlock Text="Name:" VerticalAlignment="Center" Margin="0,0,4,0" />
             <TextBox Text="{Binding NameFilter, UpdateSourceTrigger=PropertyChanged}" Width="160" Margin="0,0,12,0" ToolTip="part of the name or a mask, e.g. sql*" />
             <TextBlock Text="OS:" VerticalAlignment="Center" Margin="0,0,4,0" />

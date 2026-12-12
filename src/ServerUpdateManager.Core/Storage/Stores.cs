@@ -17,7 +17,12 @@ public sealed class AppPaths
     public string Local { get; }
     public string GroupsFile => Path.Combine(Roaming, "groups.json");
     public string SettingsFile => Path.Combine(Roaming, "settings.json");
-    public string AdCacheFile => Path.Combine(Local, "ad-cache.json");
+    public string AdCacheFile(string domain, string userName)
+    {
+        var identity = $"{domain.Trim().ToUpperInvariant()}\\{userName.Trim().ToUpperInvariant()}";
+        var hash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(identity));
+        return Path.Combine(Local, $"ad-cache-{Convert.ToHexString(hash)}.json");
+    }
     public string LogDirectory => Path.Combine(Local, "logs");
 }
 

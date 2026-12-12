@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using ServerUpdateManager.Core.Models;
+using ServerUpdateManager.Core.Remoting;
 
 namespace ServerUpdateManager.App.ViewModels;
 
@@ -25,6 +26,8 @@ public sealed partial class ServerRowViewModel : ObservableObject
     [ObservableProperty] private string _uptimeText = "";
     [ObservableProperty] private DateTime? _lastUpdateInstalled;
     [ObservableProperty] private DateTime? _lastScan;
+    [ObservableProperty] private DateTime? _updatesCheckedAt;
+    private bool _needsFullScan;
     [ObservableProperty] private int? _updateCount;
     [ObservableProperty] private string _rebootText = "";
     [ObservableProperty] private bool _rebootPending;
@@ -49,50 +52,83 @@ public sealed partial class ServerRowViewModel : ObservableObject
 
     public bool IsIndeterminate => IsBusy && !HasProgress;
 
+    public void ApplyUpdateProgress(IReadOnlyList<SoftwareUpdateInfo> updates)
+    {
+        ApplyUpdates(updates);
+        if (Cve2026105519Text.Length > 0) Cve2026105519Text = PatchResult.Unknown.ToString();
+        var reboot = (Reboot ?? RebootStatus.NotPending).WithUpdates(updates);
+        if (reboot.IsPending || Reboot is not null) ApplyReboot(reboot);
+        else UpdateHealth();
+    }
+
+    private void ApplyUpdates(IReadOnlyList<SoftwareUpdateInfo>? updates)
+    {
+        Updates = updates ?? [];
+        UpdatesCheckedAt = updates is null ? null : DateTime.Now;
+        UpdateCount = updates?.Count(u => u.CountsAsOutstanding);
+    }
+
     public void ApplyStatus(ServerStatus s)
     {
+        _needsFullScan = false;
         Connection = s.Transport == WinRmTransport.Https ? "HTTPS" : "HTTP";
         OperatingSystem = s.OperatingSystem.Caption.Replace("Microsoft ", "");
         LastBoot = s.OperatingSystem.LastBootUpTime > DateTime.MinValue ? s.OperatingSystem.LastBootUpTime : null;
         Uptime = LastBoot is { } boot ? MaxZero(DateTime.Now - boot) : null;
         UptimeText = FormatUptime(Uptime);
         LastScan = DateTime.Now;
-        Updates = s.Updates;
+        ApplyUpdates(s.ConfigMgrClientPresent ? s.Updates : null);
         RecentInstalledUpdates = s.RecentInstalledUpdates ?? [];
         LastUpdateInstalled = RecentInstalledUpdates
             .Where(u => u.InstalledOn.HasValue)
             .Select(u => u.InstalledOn)
             .DefaultIfEmpty()
             .Max();
-        UpdateCount = s.ConfigMgrClientPresent ? s.Updates.Count(u => !u.EvaluationState.NeedsReboot()) : null;
         IisText = s.IisInstalled switch
         {
             null => "",
             false => "No",
             true => string.IsNullOrEmpty(s.IisServiceState) ? "Yes" : $"Yes ({s.IisServiceState})",
         };
-        Iis2BleedText = YesNo(s.CvePatches?.Iis2BleedPatched);
-        NemesIisText = YesNo(s.CvePatches?.NemesIisPatched);
-        Cve2026105519Text = YesNo(s.CvePatches?.Cve2026105519Patched);
+        Iis2BleedText = s.CvePatches?.Iis2BleedPatched?.ToString() ?? "";
+        NemesIisText = s.CvePatches?.NemesIisPatched?.ToString() ?? "";
+        Cve2026105519Text = s.CvePatches?.Cve2026105519Patched?.ToString() ?? "";
         ApplyReboot(s.Reboot);
         if (!s.ConfigMgrClientPresent) Message = "ConfigMgr client is not installed";
-        UpdateHealth();
     }
 
-    public void ApplyReboot(RebootStatus r, WinRmTransport? transport = null)
+    public void ApplyRebootCheck(RebootCheckResult result)
     {
-        if (transport is WinRmTransport t)
-            Connection = t == WinRmTransport.Https ? "HTTPS" : "HTTP";
+        Connection = result.Transport == WinRmTransport.Https ? "HTTPS" : "HTTP";
+        ApplyUpdates(result.Updates);
+        Cve2026105519Text = result.Cve2026105519?.ToString() ?? "";
+        ApplyReboot(result.Reboot);
+    }
+
+    private void ApplyReboot(RebootStatus r)
+    {
         Reboot = r;
         RebootPending = r.IsPending;
         RebootText = r.IsPending ? "Yes: " + string.Join(", ", r.Reasons.Where(x => !x.EndsWith("(info)"))) : "No";
         UpdateHealth();
     }
 
-    public void SetError(string message)
+    public void SetError(string message, bool preserveSnapshot = false)
     {
         Message = message;
         Health = ServerHealth.Error;
+        _needsFullScan = true;
+        if (preserveSnapshot) return;
+        // A partial check cannot revalidate a failed full scan or an interrupted installation.
+        LastScan = UpdatesCheckedAt = LastBoot = LastUpdateInstalled = null;
+        Uptime = null;
+        UpdateCount = null;
+        Reboot = null;
+        RebootPending = false;
+        Updates = [];
+        RecentInstalledUpdates = [];
+        OperatingSystem = Connection = UptimeText = IisText = RebootText = "";
+        Iis2BleedText = NemesIisText = Cve2026105519Text = "";
     }
 
     private static TimeSpan MaxZero(TimeSpan ts) => ts < TimeSpan.Zero ? TimeSpan.Zero : ts;
@@ -105,18 +141,14 @@ public sealed partial class ServerRowViewModel : ObservableObject
         return $"{u.Minutes}m";
     }
 
-    private static string YesNo(bool? value) => value switch
-    {
-        true => "Yes",
-        false => "No",
-        null => "",
-    };
-
     public void UpdateHealth()
     {
-        if (RebootPending || UpdateCount > 0 || Updates.Any(u => u.EvaluationState == UpdateEvaluationState.Error))
+        if (_needsFullScan) Health = ServerHealth.Error;
+        else if (RebootPending || UpdateCount > 0 || Updates.Any(u => u.EvaluationState == UpdateEvaluationState.Error))
             Health = ServerHealth.Attention;
-        else if (string.IsNullOrEmpty(Connection) && Reboot is null)
+        else if (Iis2BleedText == "No" || NemesIisText == "No" || Cve2026105519Text == "No")
+            Health = ServerHealth.Attention;
+        else if (LastScan is null || Iis2BleedText == "Unknown" || NemesIisText == "Unknown" || Cve2026105519Text == "Unknown")
             Health = ServerHealth.Unknown;
         else
             Health = ServerHealth.Ok;

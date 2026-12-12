@@ -67,31 +67,29 @@ public static class CvePatchEvaluator
         bool checkNemesIis,
         bool checkCve2026105519)
     {
-        bool? iis2Bleed = null;
-        bool? nemesIis = null;
-        bool? cve105519 = null;
+        // QFE is not a complete inventory. Absence of a known KB does not rule out a replacement.
+        var oob = installedHotFixes.FirstOrDefault(h => Dec10OobWindowsKbs.Contains(h.HotFixId));
+        var windows = oob is not null || installedHotFixes.Any(h => Dec8WindowsKbs.Contains(h.HotFixId));
+        var framework = installedHotFixes.Any(h => Dec8DotNetKbs.Contains(h.HotFixId));
+        return new CvePatchStatus(
+            checkIis2Bleed ? (windows ? PatchResult.Yes : PatchResult.Unknown) : null,
+            checkNemesIis ? (framework ? PatchResult.Yes : PatchResult.Unknown) : null,
+            checkCve2026105519 ? CheckRestart(oob, os.LastBootUpTime, reboot) : null);
+    }
 
-        if (checkIis2Bleed)
-        {
-            iis2Bleed = installedHotFixes.Any(h =>
-                Dec8WindowsKbs.Contains(h.HotFixId) || Dec10OobWindowsKbs.Contains(h.HotFixId));
-        }
-
-        if (checkNemesIis)
-        {
-            nemesIis = installedHotFixes.Any(h => Dec8DotNetKbs.Contains(h.HotFixId));
-        }
-
-        if (checkCve2026105519)
-        {
-            var oob = installedHotFixes.FirstOrDefault(h => Dec10OobWindowsKbs.Contains(h.HotFixId));
-            var isHotpatch = oob is not null && (oob.HotFixId.Equals("KB5143588", StringComparison.OrdinalIgnoreCase)
-                || oob.HotFixId.Equals("KB5143587", StringComparison.OrdinalIgnoreCase));
-            var rebootedSinceInstall = !reboot.IsPending
-                && (isHotpatch || oob?.InstalledOn is null || os.LastBootUpTime.Date >= oob.InstalledOn.Value.Date);
-            cve105519 = oob is not null && rebootedSinceInstall;
-        }
-
-        return new CvePatchStatus(iis2Bleed, nemesIis, cve105519);
+    private static PatchResult CheckRestart(InstalledUpdateInfo? update, DateTime boot, RebootStatus reboot)
+    {
+        if (update is null) return PatchResult.Unknown;
+        if (reboot.IsPending) return PatchResult.No;
+        if (update.HotFixId.Equals("KB5143588", StringComparison.OrdinalIgnoreCase)
+            || update.HotFixId.Equals("KB5143587", StringComparison.OrdinalIgnoreCase))
+            return PatchResult.Yes;
+        if (update.InstalledOn is not { } installed || boot == DateTime.MinValue)
+            return PatchResult.Unknown;
+        if (boot < installed) return PatchResult.No;
+        // A date-only QFE value cannot establish the order of events on the same day.
+        if (boot == installed || (installed.TimeOfDay == TimeSpan.Zero && boot.Date == installed.Date))
+            return PatchResult.Unknown;
+        return PatchResult.Yes;
     }
 }

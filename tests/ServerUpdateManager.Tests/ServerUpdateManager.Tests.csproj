@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <UseWPF>true</UseWPF>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
@@ -9,6 +10,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\ServerUpdateManager.App\ServerUpdateManager.App.csproj" />
     <ProjectReference Include="..\..\src\ServerUpdateManager.Core\ServerUpdateManager.Core.csproj" />
   </ItemGroup>
   <ItemGroup>

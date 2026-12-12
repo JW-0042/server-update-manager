@@ -38,7 +38,11 @@
                 <RowDefinition Height="185" />
             </Grid.RowDefinitions>
 
-            <TextBlock Grid.Row="0" Text="Software Center updates" FontWeight="SemiBold" Margin="0,0,0,4" />
+            <DockPanel Grid.Row="0" Margin="0,0,0,4">
+                <TextBlock Text="Software Center updates" FontWeight="SemiBold" />
+                <TextBlock HorizontalAlignment="Right" Foreground="#555"
+                           Text="{Binding UpdatesCheckedAt, StringFormat='Last update check: {0:HH:mm:ss}'}" />
+            </DockPanel>
             <DataGrid Grid.Row="1" ItemsSource="{Binding Updates}">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="KB" Binding="{Binding Kb}" Width="Auto" />

@@ -53,6 +53,9 @@ public partial class LoginWindow : Window
             if (_closed) return;
 
             var s = _services.Settings;
+            if (!string.Equals(s.Domain, domain, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(s.UserName, user, StringComparison.OrdinalIgnoreCase))
+                s.SearchBase = "";
             s.Domain = domain;
             s.UserName = user;
             s.PreferHttps = HttpsBox.IsChecked == true;
