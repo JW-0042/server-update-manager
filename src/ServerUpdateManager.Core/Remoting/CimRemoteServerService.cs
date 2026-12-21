@@ -379,31 +379,28 @@ internal sealed class CimServerConnection : IServerConnection
         IReadOnlyCollection<string> hotFixIds, CancellationToken ct) =>
         Run<IReadOnlyDictionary<string, string>>(() =>
         {
-            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var articles = hotFixIds
                 .Select(ExtractArticleId)
                 .Where(a => a.Length > 0)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            if (articles.Count == 0) return result;
+            if (articles.Count == 0) return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-            var lookupTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 10, 20));
-            void Lookup(string ns, string className, string articleProp, string titleProp, IReadOnlyList<string> missing)
+            var lookupTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 15, 45));
+            var candidates = new List<UpdateTitleCandidate>();
+            void Collect(string ns, string wql, string articleProp, string titleProp, string? statusProp, int source)
             {
-                if (missing.Count == 0) return;
-                var where = string.Join(" OR ", missing.Select(a => $"{articleProp} = '{a}'"));
                 try
                 {
-                    var rows = Query(ns, $"SELECT {articleProp}, {titleProp} FROM {className} WHERE {where}", ct, lookupTimeout);
+                    var rows = Query(ns, wql, ct, lookupTimeout);
                     try
                     {
                         foreach (var row in rows)
-                        {
-                            var art = ExtractArticleId(Cim.Str(row, articleProp));
-                            var title = Cim.Str(row, titleProp).Trim();
-                            if (art.Length > 0 && title.Length > 0)
-                                result.TryAdd("KB" + art, title);
-                        }
+                            candidates.Add(new UpdateTitleCandidate(
+                                Cim.Str(row, articleProp),
+                                Cim.Str(row, titleProp),
+                                statusProp is null ? "" : Cim.Str(row, statusProp),
+                                source));
                     }
                     finally { rows.ForEach(i => i.Dispose()); }
                 }
@@ -413,11 +410,64 @@ internal sealed class CimServerConnection : IServerConnection
                 }
             }
 
-            Lookup(@"root\ccm\SoftwareUpdates\UpdatesStore", "CCM_UpdateStatus", "Article", "Title", articles);
-            var remaining = articles.Where(a => !result.ContainsKey("KB" + a)).ToList();
-            Lookup(ClientSdk, "CCM_SoftwareUpdate", "ArticleID", "Name", remaining);
-            return result;
+            // Read the whole (small, 3-column) scan store once and match locally: an exact Article match misses
+            // updates whose QFE KB only appears in the catalog title (e.g. bundled .NET/SSU KBs), and a WQL
+            // "Article = 'x' OR ..." filter forces the same full repository walk anyway.
+            Collect(@"root\ccm\SoftwareUpdates\UpdatesStore", "SELECT Article, Title, Status FROM CCM_UpdateStatus",
+                "Article", "Title", "Status", 0);
+            // ClientSDK holds deployed updates in every compliance state (not only the missing ones).
+            Collect(ClientSdk, "SELECT ArticleID, Name FROM CCM_SoftwareUpdate",
+                "ArticleID", "Name", null, 1);
+            return MatchUpdateTitles(articles, candidates);
         }, ct);
+
+    internal sealed record UpdateTitleCandidate(string Article, string Title, string Status, int Source);
+
+    /// <summary>
+    /// Maps each KB article to the best SCCM title: exact Article match first, then a title that names "KBnnnnnnn";
+    /// rows with Status "Installed" win over other states, then the UpdatesStore over ClientSDK. Keys are "KB" + article.
+    /// </summary>
+    internal static Dictionary<string, string> MatchUpdateTitles(
+        IReadOnlyCollection<string> articles, IEnumerable<UpdateTitleCandidate> candidates)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var rows = candidates
+            .Select(c => (Article: ExtractArticleId(c.Article), Title: (c.Title ?? "").Trim(), c.Status, c.Source))
+            .Where(c => c.Title.Length > 0)
+            .OrderBy(c => string.Equals(c.Status, "Installed", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(c => c.Source)
+            .ToList();
+
+        foreach (var art in articles.Select(ExtractArticleId).Where(a => a.Length > 0))
+        {
+            var key = "KB" + art;
+            if (result.ContainsKey(key)) continue;
+            var exact = rows.FirstOrDefault(r => string.Equals(r.Article, art, StringComparison.OrdinalIgnoreCase));
+            if (exact.Title is { Length: > 0 })
+            {
+                result[key] = exact.Title;
+                continue;
+            }
+            var named = rows.FirstOrDefault(r => TitleNamesKb(r.Title, art));
+            if (named.Title is { Length: > 0 })
+                result[key] = named.Title;
+        }
+        return result;
+    }
+
+    private static bool TitleNamesKb(string title, string article)
+    {
+        var token = "KB" + article;
+        for (var i = title.IndexOf(token, StringComparison.OrdinalIgnoreCase); i >= 0;
+             i = title.IndexOf(token, i + 1, StringComparison.OrdinalIgnoreCase))
+        {
+            var end = i + token.Length;
+            var beforeOk = i == 0 || !char.IsAsciiLetterOrDigit(title[i - 1]);
+            var afterOk = end == title.Length || !char.IsAsciiDigit(title[end]);
+            if (beforeOk && afterOk) return true;
+        }
+        return false;
+    }
 
     internal static string ExtractArticleId(string? hotFixId)
     {

@@ -510,6 +510,32 @@ public sealed class RegressionTests : IDisposable
     }
 
     [Fact]
+    public void Sccm_title_matching_uses_article_then_kb_in_title_and_prefers_installed_rows()
+    {
+        var candidates = new List<CimServerConnection.UpdateTitleCandidate>
+        {
+            // Same article, superseded/other-product row that is not installed must lose to the installed one.
+            new("5143584", "2026-12 Cumulative Update for Windows 11 (KB5143584)", "Missing", 0),
+            new("5143584", "2026-12 Cumulative Update for Windows Server 2022 (KB5143584)", "Installed", 0),
+            // .NET rollup whose sub-KBs are what QFE reports.
+            new("5137300", "2026-12 Cumulative Update for .NET Framework 3.5 and 4.8.1 (KB5137287, KB5137291)", "Installed", 0),
+            // ClientSDK row with "KB" prefixed ArticleID.
+            new("KB5140001", "2026-12 Servicing Stack Update (KB5140001)", "", 1),
+            new("5137287", "", "Installed", 0), // empty title is ignored
+            new("51372870", "Prefix collision (KB51372870)", "Installed", 0),
+        };
+
+        var map = CimServerConnection.MatchUpdateTitles(
+            ["KB5143584", "5137287", "KB5137291", "KB5140001", "KB5137287", "KB9999999"], candidates);
+
+        Assert.Equal("2026-12 Cumulative Update for Windows Server 2022 (KB5143584)", map["KB5143584"]);
+        Assert.Equal("2026-12 Cumulative Update for .NET Framework 3.5 and 4.8.1 (KB5137287, KB5137291)", map["KB5137287"]);
+        Assert.Equal("2026-12 Cumulative Update for .NET Framework 3.5 and 4.8.1 (KB5137287, KB5137291)", map["KB5137291"]);
+        Assert.Equal("2026-12 Servicing Stack Update (KB5140001)", map["KB5140001"]);
+        Assert.False(map.ContainsKey("KB9999999"));
+    }
+
+    [Fact]
     public async Task Scan_enriches_recent_installed_updates_with_extended_sccm_titles()
     {
         Assert.Equal("5143584", CimServerConnection.ExtractArticleId("KB5143584"));
