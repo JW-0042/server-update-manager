@@ -134,6 +134,14 @@ internal static partial class UpdateTitleMatcher
             result[p.Fix.HotFixId] = open[0].Title;
             claimed.Add(open[0]);
         }
+
+        // Pass 4: offline catalog fallback for old/expired KBs whose live history rolled over.
+        foreach (var fix in hotFixes)
+        {
+            if (result.ContainsKey(fix.HotFixId)) continue;
+            if (KnownWindowsUpdateCatalog.TryGetTitle(fix.HotFixId, out var knownTitle))
+                result[fix.HotFixId] = knownTitle;
+        }
         return result;
     }
 
@@ -245,6 +253,13 @@ internal static partial class UpdateTitleMatcher
             var art = ExtractArticleId(fix.HotFixId);
             if (art.Length > 0 && coveredKbs.Contains(art)) continue;
 
+            // Avoid showing a .NET sub-KB twice when a live .NET rollup was already captured in the same window.
+            if (fix.InstalledOn is not null
+                && string.Equals(fix.Description, "Update", StringComparison.OrdinalIgnoreCase)
+                && InWindow(fix, historyEntries.Where(h => IsDotNet(h.Title))).Any()
+                && (!matchedTitles.TryGetValue(fix.HotFixId, out var maybeDotNet) || IsDotNet(maybeDotNet)))
+                continue;
+
             if (matchedTitles.TryGetValue(fix.HotFixId, out var matchedTitle))
             {
                 if (coveredTitles.Contains(matchedTitle)) continue;
@@ -253,12 +268,6 @@ internal static partial class UpdateTitleMatcher
                 items.Add(fix with { Title = matchedTitle, Description = ClassifyUpdate(matchedTitle, fix.Description) });
                 continue;
             }
-
-            // Avoid showing an unlabelled .NET sub-KB twice when a .NET rollup was already captured in the same window.
-            if (fix.InstalledOn is not null
-                && string.Equals(fix.Description, "Update", StringComparison.OrdinalIgnoreCase)
-                && InWindow(fix, historyEntries.Where(h => IsDotNet(h.Title))).Any())
-                continue;
 
             items.Add(fix);
         }

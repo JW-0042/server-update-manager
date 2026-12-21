@@ -618,6 +618,40 @@ public sealed class RegressionTests : IDisposable
     }
 
     [Fact]
+    public void Offline_kb_catalog_resolves_old_server_patches_and_yields_to_live_titles()
+    {
+        Assert.True(KnownWindowsUpdateCatalog.Count >= 900, $"Expected embedded KB catalog with >= 900 entries, got {KnownWindowsUpdateCatalog.Count}");
+        Assert.True(KnownWindowsUpdateCatalog.TryGetTitle("KB3206632", out var s2016));
+        Assert.Contains("Windows Server 2016", s2016);
+        Assert.True(KnownWindowsUpdateCatalog.TryGetTitle("KB5005112", out var ssu2019));
+        Assert.Contains("Servicing Stack", ssu2019);
+
+        // Old KBs with no live EventLog/WUA/SCCM candidates still get full titles + categories from the embedded catalog.
+        InstalledUpdateInfo[] oldQfe =
+        [
+            new("KB3206632", "Security Update", new DateTime(2016, 12, 15)),
+            new("KB5005112", "Update", new DateTime(2021, 8, 12)),
+            new("KB9999999", "Security Update", new DateTime(2027, 1, 15)), // unknown future KB
+        ];
+        var liveOverride = new[]
+        {
+            UpdateTitleCandidate.Create("3206632", "Live Server Title for KB3206632", UpdateTitleSource.WindowsUpdateHistory,
+                installedAt: new DateTime(2016, 12, 15, 10, 0, 0)),
+        };
+
+        // Live match takes precedence over embedded catalog; catalog fills in KB5005112; future KB stays unmatched.
+        var matched = UpdateTitleMatcher.Match(oldQfe, liveOverride);
+        Assert.Equal("Live Server Title for KB3206632", matched["KB3206632"]);
+        Assert.Contains("Servicing Stack", matched["KB5005112"]);
+        Assert.False(matched.ContainsKey("KB9999999"));
+
+        var history = UpdateTitleMatcher.BuildInstalledHistory(oldQfe, [], maxCount: 15);
+        Assert.Contains(history, u => u.HotFixId == "KB3206632" && u.Description == "OS Update" && u.DisplayTitle.Contains("Windows Server 2016"));
+        Assert.Contains(history, u => u.HotFixId == "KB5005112" && u.Description == "Servicing Stack" && u.DisplayTitle.Contains("Servicing Stack"));
+        Assert.Contains(history, u => u.HotFixId == "KB9999999" && u.Description == "Security Update" && string.IsNullOrEmpty(u.Title));
+    }
+
+    [Fact]
     public async Task Scan_enriches_recent_installed_updates_with_extended_sccm_titles()
     {
         Assert.Equal("5143584", CimServerConnection.ExtractArticleId("KB5143584"));
