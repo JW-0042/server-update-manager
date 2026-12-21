@@ -376,57 +376,58 @@ internal sealed class CimServerConnection : IServerConnection
         }, ct);
 
     public Task<IReadOnlyDictionary<string, string>> GetUpdateTitlesByKbAsync(
-        IReadOnlyCollection<string> hotFixIds, CancellationToken ct) =>
+        IReadOnlyList<InstalledUpdateInfo> hotFixes, CancellationToken ct) =>
         Run<IReadOnlyDictionary<string, string>>(() =>
         {
-            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var articles = hotFixIds
-                .Select(ExtractArticleId)
-                .Where(a => a.Length > 0)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            if (articles.Count == 0) return result;
+            if (hotFixes.Count == 0) return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-            var lookupTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 10, 20));
-            void Lookup(string ns, string className, string articleProp, string titleProp, IReadOnlyList<string> missing)
+            var lookupTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 15, 45));
+            var candidates = new List<UpdateTitleCandidate>();
+            void Collect(string ns, string wql, Func<CimInstance, UpdateTitleCandidate?> map)
             {
-                if (missing.Count == 0) return;
-                var where = string.Join(" OR ", missing.Select(a => $"{articleProp} = '{a}'"));
                 try
                 {
-                    var rows = Query(ns, $"SELECT {articleProp}, {titleProp} FROM {className} WHERE {where}", ct, lookupTimeout);
+                    var rows = Query(ns, wql, ct, lookupTimeout);
                     try
                     {
                         foreach (var row in rows)
-                        {
-                            var art = ExtractArticleId(Cim.Str(row, articleProp));
-                            var title = Cim.Str(row, titleProp).Trim();
-                            if (art.Length > 0 && title.Length > 0)
-                                result.TryAdd("KB" + art, title);
-                        }
+                            if (map(row) is { } c) candidates.Add(c);
                     }
                     finally { rows.ForEach(i => i.Dispose()); }
                 }
                 catch (CimException) when (!ct.IsCancellationRequested)
                 {
-                    // Optional title enrichment must never fail a scan.
+                    // Optional title enrichment must never fail a scan (missing namespace, timeout, envelope size, ...).
                 }
             }
 
-            Lookup(@"root\ccm\SoftwareUpdates\UpdatesStore", "CCM_UpdateStatus", "Article", "Title", articles);
-            var remaining = articles.Where(a => !result.ContainsKey("KB" + a)).ToList();
-            Lookup(ClientSdk, "CCM_SoftwareUpdate", "ArticleID", "Name", remaining);
-            return result;
+            // Windows Update install history (System log, WindowsUpdateClient event 19 "Installation Successful").
+            // SCCM installs through the Windows Update Agent too, so this covers SCCM- and WU-installed updates and
+            // still has entries after the SCCM client purged its stores. Only look a little past the oldest hotfix.
+            var oldest = hotFixes.Select(h => h.InstalledOn).Where(d => d is not null).DefaultIfEmpty(null).Min();
+            var since = (oldest ?? DateTime.Now.AddDays(-120)).Date.AddDays(-10).ToUniversalTime();
+            Collect(Cimv2,
+                "SELECT TimeGenerated, InsertionStrings FROM Win32_NTLogEvent WHERE Logfile = 'System' " +
+                "AND SourceName = 'Microsoft-Windows-WindowsUpdateClient' AND EventCode = 19 " +
+                $"AND TimeGenerated >= '{since:yyyyMMddHHmmss}.000000+000'",
+                row =>
+                {
+                    var strings = row.CimInstanceProperties["InsertionStrings"]?.Value as string[];
+                    var title = strings is { Length: > 0 } ? strings[0] : "";
+                    return string.IsNullOrWhiteSpace(title) ? null
+                        : UpdateTitleCandidate.Create(null, title, UpdateTitleSource.WindowsUpdateHistory,
+                            installedAt: Cim.Date(row, "TimeGenerated"));
+                });
+            // SCCM scan store and deployed updates: exact KB titles as Software Center shows them.
+            Collect(@"root\ccm\SoftwareUpdates\UpdatesStore", "SELECT Article, Title, Status FROM CCM_UpdateStatus",
+                row => UpdateTitleCandidate.Create(Cim.Str(row, "Article"), Cim.Str(row, "Title"), UpdateTitleSource.SccmUpdatesStore,
+                    installed: string.Equals(Cim.Str(row, "Status"), "Installed", StringComparison.OrdinalIgnoreCase)));
+            Collect(ClientSdk, "SELECT ArticleID, Name FROM CCM_SoftwareUpdate",
+                row => UpdateTitleCandidate.Create(Cim.Str(row, "ArticleID"), Cim.Str(row, "Name"), UpdateTitleSource.SccmClientSdk));
+            return UpdateTitleMatcher.Match(hotFixes, candidates);
         }, ct);
 
-    internal static string ExtractArticleId(string? hotFixId)
-    {
-        if (string.IsNullOrWhiteSpace(hotFixId)) return "";
-        var trimmed = hotFixId.Trim();
-        if (trimmed.StartsWith("KB", StringComparison.OrdinalIgnoreCase))
-            trimmed = trimmed[2..];
-        return trimmed.All(char.IsAsciiLetterOrDigit) ? trimmed : "";
-    }
+    internal static string ExtractArticleId(string? hotFixId) => UpdateTitleMatcher.ExtractArticleId(hotFixId);
 
     public Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct) => Run(() =>
     {

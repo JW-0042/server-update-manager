@@ -117,7 +117,7 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
             (count > 0 ? ordered.Take(count) : ordered).ToList());
     }
 
-    public Task<IReadOnlyDictionary<string, string>> GetUpdateTitlesByKbAsync(IReadOnlyCollection<string> hotFixIds, CancellationToken ct) =>
+    public Task<IReadOnlyDictionary<string, string>> GetUpdateTitlesByKbAsync(IReadOnlyList<InstalledUpdateInfo> hotFixes, CancellationToken ct) =>
         Task.FromResult<IReadOnlyDictionary<string, string>>(UpdateTitlesByKb);
 
     public Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct)
