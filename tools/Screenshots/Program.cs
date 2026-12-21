@@ -125,6 +125,7 @@ internal sealed class Script(string outDir)
         var vm = new MainViewModel(services);
         var main = new MainWindow { DataContext = vm, WindowStartupLocation = WindowStartupLocation.Manual, Left = 0, Top = 0, Width = 1560, Height = 860 };
         vm.Dialogs = new DemoDialogs();
+        DeferLogAutoScroll(main, vm);
         Shots.PrepareLarge(main);
         main.Show();
         main.Activate();
@@ -220,6 +221,30 @@ internal sealed class Script(string outDir)
 
         main.Close();
         try { Directory.Delete(root, true); } catch { /* temp */ }
+    }
+
+    /// <summary>
+    /// MainWindow scrolls the log inside LogLines.CollectionChanged, before the ListBox has seen the new line.
+    /// With the fast scripted jobs that can make WPF report an inconsistent ItemsControl, so for the screenshots
+    /// the window's handler is replaced by the same scroll, posted after the ListBox has processed the change.
+    /// </summary>
+    private static void DeferLogAutoScroll(MainWindow main, MainViewModel vm)
+    {
+        var field = typeof(System.Collections.ObjectModel.ObservableCollection<string>)
+            .GetField("CollectionChanged", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        if (field?.GetValue(vm.LogLines) is System.Collections.Specialized.NotifyCollectionChangedEventHandler handlers)
+        {
+            foreach (var d in handlers.GetInvocationList())
+            {
+                if (d.Method.DeclaringType?.FullName?.StartsWith("ServerUpdateManager.App.Views.MainWindow") == true)
+                    vm.LogLines.CollectionChanged -= (System.Collections.Specialized.NotifyCollectionChangedEventHandler)d;
+            }
+        }
+        var log = (ListBox)main.FindName("LogList");
+        vm.LogLines.CollectionChanged += (_, _) => main.Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (log.Items.Count > 0) log.ScrollIntoView(log.Items[log.Items.Count - 1]);
+        });
     }
 
     private static void Select(DataGrid grid, params ServerRowViewModel[] rows)
