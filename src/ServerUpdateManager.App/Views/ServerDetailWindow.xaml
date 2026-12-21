@@ -58,7 +58,15 @@
                 </DataGrid.Columns>
             </DataGrid>
 
-            <TextBlock Grid.Row="2" Text="Last 5 installed updates" FontWeight="SemiBold" Margin="0,10,0,4" />
+            <DockPanel Grid.Row="2" Margin="0,10,0,4">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <TextBlock Text="{Binding HistoryStatus}" Foreground="#555" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <Button x:Name="RefreshHistoryButton" Content="Refresh history" Click="OnRefreshHistory"
+                            IsEnabled="{Binding IsLoadingHistory, Converter={StaticResource InvertBool}}"
+                            Padding="8,2" MinWidth="0" Margin="0" />
+                </StackPanel>
+                <TextBlock Text="Recent installed updates (OS, .NET, Servicing Stack)" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </DockPanel>
             <DataGrid Grid.Row="3" ItemsSource="{Binding RecentInstalledUpdates}">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="KB" Binding="{Binding HotFixId}" Width="Auto" />

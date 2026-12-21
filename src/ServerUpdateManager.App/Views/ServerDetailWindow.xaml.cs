@@ -1,8 +1,68 @@
 using System.Windows;
+using ServerUpdateManager.App.ViewModels;
+using ServerUpdateManager.Core.Remoting;
 
 namespace ServerUpdateManager.App.Views;
 
 public partial class ServerDetailWindow : Window
 {
-    public ServerDetailWindow() => InitializeComponent();
+    private readonly ServerOperations? _operations;
+    private CancellationTokenSource? _historyCts;
+    private bool _closed;
+
+    public ServerDetailWindow(ServerOperations? operations = null)
+    {
+        InitializeComponent();
+        _operations = operations;
+        Loaded += async (_, _) =>
+        {
+            if (DataContext is ServerRowViewModel row && !row.HistoryLoaded)
+                await LoadHistoryAsync(row);
+        };
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _historyCts?.Cancel();
+            if (DataContext is ServerRowViewModel r) r.IsLoadingHistory = false;
+        };
+    }
+
+    private async void OnRefreshHistory(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is ServerRowViewModel row)
+            await LoadHistoryAsync(row);
+    }
+
+    private async Task LoadHistoryAsync(ServerRowViewModel row)
+    {
+        if (_operations is null || row.IsLoadingHistory) return;
+        _historyCts?.Cancel();
+        using var cts = new CancellationTokenSource();
+        _historyCts = cts;
+        row.IsLoadingHistory = true;
+        row.HistoryStatus = "Loading OS / .NET / SSU history…";
+        try
+        {
+            var history = await _operations.GetInstalledUpdateHistoryAsync(row.Host, 15, cts.Token);
+            if (_closed || cts.IsCancellationRequested) return;
+            row.ApplyInstalledHistory(history);
+            row.HistoryStatus = $"Loaded {history.Count} updates ({DateTime.Now:HH:mm:ss})";
+        }
+        catch (OperationCanceledException)
+        {
+            if (!_closed) row.HistoryStatus = "";
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) row.HistoryStatus = "History error: " + ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_historyCts, cts))
+            {
+                _historyCts = null;
+                if (!_closed) row.IsLoadingHistory = false;
+            }
+        }
+    }
 }

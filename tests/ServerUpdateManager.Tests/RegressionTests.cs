@@ -577,6 +577,41 @@ public sealed class RegressionTests : IDisposable
     }
 
     [Fact]
+    public void Installed_history_covers_os_dotnet_and_servicing_stack_without_duplicates()
+    {
+        var payload = string.Join('\n',
+        [
+            "2026-12-16 17:10:00\t2026-12 Cumulative Update for Windows Server 2019 for x64-based Systems (KB5143582)",
+            "2026-12-16 17:05:00\t2026-12 Cumulative Update for .NET Framework 3.5, 4.7.2 and 4.8 for Windows Server 2019 for x64 (KB5139772)",
+            "2026-12-15 09:00:00\tSecurity Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.441.1.0)",
+            "2026-12-11 15:20:00\t2026-12 Cumulative Update for Windows Server 2019 for x64-based Systems (KB5134640)",
+            "2026-12-11 15:00:00\tServicing Stack Update (10.0.17763.9623.1.1)",
+        ]);
+        var candidates = UpdateTitleMatcher.ParseHistoryPayload(payload);
+        Assert.Equal(4, candidates.Count); // Defender KB2267602 filtered out
+
+        InstalledUpdateInfo[] qfe =
+        [
+            new("KB5137289", "Update", new DateTime(2026, 12, 16)),           // .NET sub-KB covered by KB5139772 rollup
+            new("KB5143582", "Security Update", new DateTime(2026, 12, 16)),  // exact OS OOB
+            new("KB5134639", "Security Update", new DateTime(2026, 12, 11)),  // SSU+LCU neighbour of KB5134640
+            new("KB5000123", "Security Update", new DateTime(2026, 10, 1)),   // older manual QFE hotfix
+        ];
+
+        var merged = UpdateTitleMatcher.BuildInstalledHistory(qfe, candidates, maxCount: 15);
+
+        Assert.Equal(5, merged.Count);
+        Assert.Contains(merged, u => u.HotFixId == "KB5143582" && u.Description == "OS Update");
+        Assert.Contains(merged, u => u.HotFixId == "KB5139772" && u.Description == ".NET Framework" && u.DisplayTitle.Contains(".NET Framework"));
+        Assert.Contains(merged, u => u.HotFixId == "SSU" && u.Description == "Servicing Stack" && u.DisplayTitle.Contains("Servicing Stack"));
+        Assert.Contains(merged, u => u.HotFixId == "KB5134640" && u.Description == "OS Update");
+        Assert.Contains(merged, u => u.HotFixId == "KB5000123" && u.Description == "Security Update");
+        // No duplicate rows for the .NET sub-KB or the SSU+LCU neighbour KB:
+        Assert.DoesNotContain(merged, u => u.HotFixId == "KB5137289");
+        Assert.DoesNotContain(merged, u => u.HotFixId == "KB5134639");
+    }
+
+    [Fact]
     public async Task Scan_enriches_recent_installed_updates_with_extended_sccm_titles()
     {
         Assert.Equal("5143584", CimServerConnection.ExtractArticleId("KB5143584"));

@@ -64,7 +64,7 @@ public sealed class ServerOperations
         var checkAnyCve = settings.CheckIis2Bleed || settings.CheckNemesIis || settings.CheckCve2026105519;
         var allInstalled = await c.GetRecentInstalledUpdatesAsync(checkAnyCve ? 0 : 5, ct).ConfigureAwait(false);
         var recentInstalled = allInstalled.Take(5).ToList();
-        if (recentInstalled.Count > 0)
+        if (ccm is not null && recentInstalled.Count > 0)
         {
             try
             {
@@ -72,7 +72,7 @@ public sealed class ServerOperations
                 if (titles.Count > 0)
                     recentInstalled = recentInstalled
                         .Select(u => titles.TryGetValue(u.HotFixId, out var title)
-                            ? u with { Title = title }
+                            ? u with { Title = title, Description = UpdateTitleMatcher.ClassifyUpdate(title, u.Description) }
                             : u)
                         .ToList();
             }
@@ -96,6 +96,13 @@ public sealed class ServerOperations
             iisInstalled = iisState is not null;
         }
         return new ServerStatus(c.Transport, os, ccm is not null, updates, reboot, iisInstalled, iisState, recentInstalled, cvePatches);
+    }
+
+    /// <summary>Fetches full recent installed update history (OS, .NET Framework, Servicing Stack) on demand.</summary>
+    public async Task<IReadOnlyList<InstalledUpdateInfo>> GetInstalledUpdateHistoryAsync(string host, int maxCount, CancellationToken ct)
+    {
+        using var c = await _remote.ConnectAsync(host, ct).ConfigureAwait(false);
+        return await c.GetInstalledUpdateHistoryAsync(maxCount, ct).ConfigureAwait(false);
     }
 
     public async Task<RebootCheckResult> GetRebootStatusAsync(string host, CancellationToken ct)

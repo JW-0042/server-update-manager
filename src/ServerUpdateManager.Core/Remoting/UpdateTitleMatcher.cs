@@ -147,4 +147,119 @@ internal static partial class UpdateTitleMatcher
 
     private static double DistanceInDays(DateTime? a, DateTime? b) =>
         a is { } x && b is { } y ? Math.Abs((x.Date - y.Date).TotalDays) : double.MaxValue;
+
+    internal static bool IsServicingStack(string title) =>
+        title.Contains("Servicing Stack", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsDotNet(string title) =>
+        title.Contains(".NET", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsNoiseTitle(string title) =>
+        title.Contains("Security Intelligence", StringComparison.OrdinalIgnoreCase)
+        || title.Contains("Defender Antivirus", StringComparison.OrdinalIgnoreCase)
+        || title.Contains("Malicious Software Removal", StringComparison.OrdinalIgnoreCase)
+        || title.Contains("WindowsAppRuntime", StringComparison.OrdinalIgnoreCase);
+
+    internal static string ClassifyUpdate(string title, string fallbackDescription)
+    {
+        if (IsServicingStack(title)) return "Servicing Stack";
+        if (IsDotNet(title)) return ".NET Framework";
+        if (title.Contains("Windows", StringComparison.OrdinalIgnoreCase)
+            || title.Contains("Cumulative Update", StringComparison.OrdinalIgnoreCase)
+            || title.Contains("Security Update", StringComparison.OrdinalIgnoreCase))
+            return "OS Update";
+        return string.IsNullOrWhiteSpace(fallbackDescription) ? "Update" : fallbackDescription;
+    }
+
+    /// <summary>Parses tab-separated "yyyy-MM-dd HH:mm:ss\tTitle" lines produced by the local history collector.</summary>
+    internal static List<UpdateTitleCandidate> ParseHistoryPayload(string? payload)
+    {
+        var list = new List<UpdateTitleCandidate>();
+        if (string.IsNullOrWhiteSpace(payload)) return list;
+        foreach (var line in payload.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = line.Trim();
+            var tab = trimmed.IndexOf('\t');
+            if (tab <= 0 || tab >= trimmed.Length - 1) continue;
+            var dateStr = trimmed[..tab].Trim();
+            var title = trimmed[(tab + 1)..].Trim();
+            if (title.Length == 0 || IsNoiseTitle(title)) continue;
+            DateTime? dt = DateTime.TryParseExact(dateStr, "yyyy-MM-dd HH:mm:ss",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var parsed)
+                ? parsed
+                : null;
+            var candidate = UpdateTitleCandidate.Create(null, title, UpdateTitleSource.WindowsUpdateHistory, installedAt: dt);
+            if (candidate.Articles.Any(NonHotFixArticles.Contains)) continue;
+            if (candidate.Articles.Count == 0 && !IsServicingStack(title) && !IsDotNet(title)) continue;
+            list.Add(candidate);
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// Combines WUA / EventLog / CBS Servicing Stack history with QFE hotfixes into a single deduplicated,
+    /// categorized list covering OS updates, .NET Framework updates, and Servicing Stack updates.
+    /// </summary>
+    internal static IReadOnlyList<InstalledUpdateInfo> BuildInstalledHistory(
+        IReadOnlyList<InstalledUpdateInfo> qfeHotFixes,
+        IEnumerable<UpdateTitleCandidate> candidates,
+        int maxCount = 15)
+    {
+        var all = candidates.Where(c => c.Title.Length > 0 && !IsNoiseTitle(c.Title)
+            && !c.Articles.Any(NonHotFixArticles.Contains)).ToList();
+        var matchedTitles = Match(qfeHotFixes, all);
+
+        var historyEntries = all
+            .Where(c => c.Source == UpdateTitleSource.WindowsUpdateHistory
+                && (c.Articles.Count > 0 || IsServicingStack(c.Title) || IsDotNet(c.Title)))
+            .GroupBy(c => c.Title, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.MaxBy(c => c.InstalledAt ?? DateTime.MinValue)!)
+            .OrderByDescending(c => c.InstalledAt ?? DateTime.MinValue)
+            .ToList();
+
+        var items = new List<InstalledUpdateInfo>();
+        var coveredTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var coveredKbs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var h in historyEntries)
+        {
+            var primaryArt = h.Articles.FirstOrDefault() ?? "";
+            if (primaryArt.Length > 0 && !coveredKbs.Add(primaryArt)) continue;
+            foreach (var a in h.Articles) coveredKbs.Add(a);
+            coveredTitles.Add(h.Title);
+
+            var kb = primaryArt.Length > 0 ? "KB" + primaryArt : (IsServicingStack(h.Title) ? "SSU" : "");
+            items.Add(new InstalledUpdateInfo(kb, ClassifyUpdate(h.Title, "Update"), h.InstalledAt, h.Title));
+        }
+
+        // Also keep QFE hotfixes not already represented by a history entry (e.g. manual .msu installs).
+        foreach (var fix in qfeHotFixes)
+        {
+            var art = ExtractArticleId(fix.HotFixId);
+            if (art.Length > 0 && coveredKbs.Contains(art)) continue;
+
+            if (matchedTitles.TryGetValue(fix.HotFixId, out var matchedTitle))
+            {
+                if (coveredTitles.Contains(matchedTitle)) continue;
+                coveredTitles.Add(matchedTitle);
+                if (art.Length > 0) coveredKbs.Add(art);
+                items.Add(fix with { Title = matchedTitle, Description = ClassifyUpdate(matchedTitle, fix.Description) });
+                continue;
+            }
+
+            // Avoid showing an unlabelled .NET sub-KB twice when a .NET rollup was already captured in the same window.
+            if (fix.InstalledOn is not null
+                && string.Equals(fix.Description, "Update", StringComparison.OrdinalIgnoreCase)
+                && InWindow(fix, historyEntries.Where(h => IsDotNet(h.Title))).Any())
+                continue;
+
+            items.Add(fix);
+        }
+
+        var ordered = items
+            .OrderByDescending(u => u.InstalledOn ?? DateTime.MinValue)
+            .ThenByDescending(u => u.HotFixId, StringComparer.OrdinalIgnoreCase);
+        return (maxCount > 0 ? ordered.Take(maxCount) : ordered).ToList();
+    }
 }

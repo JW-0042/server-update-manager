@@ -379,53 +379,106 @@ internal sealed class CimServerConnection : IServerConnection
         IReadOnlyList<InstalledUpdateInfo> hotFixes, CancellationToken ct) =>
         Run<IReadOnlyDictionary<string, string>>(() =>
         {
-            if (hotFixes.Count == 0) return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var articles = hotFixes
+                .Select(h => ExtractArticleId(h.HotFixId))
+                .Where(a => a.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (articles.Count == 0) return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-            var lookupTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 15, 45));
-            var candidates = new List<UpdateTitleCandidate>();
-            void Collect(string ns, string wql, Func<CimInstance, UpdateTitleCandidate?> map)
-            {
-                try
-                {
-                    var rows = Query(ns, wql, ct, lookupTimeout);
-                    try
-                    {
-                        foreach (var row in rows)
-                            if (map(row) is { } c) candidates.Add(c);
-                    }
-                    finally { rows.ForEach(i => i.Dispose()); }
-                }
-                catch (CimException) when (!ct.IsCancellationRequested)
-                {
-                    // Optional title enrichment must never fail a scan (missing namespace, timeout, envelope size, ...).
-                }
-            }
-
-            // Windows Update install history (System log, WindowsUpdateClient event 19 "Installation Successful").
-            // SCCM installs through the Windows Update Agent too, so this covers SCCM- and WU-installed updates and
-            // still has entries after the SCCM client purged its stores. Only look a little past the oldest hotfix.
-            var oldest = hotFixes.Select(h => h.InstalledOn).Where(d => d is not null).DefaultIfEmpty(null).Min();
-            var since = (oldest ?? DateTime.Now.AddDays(-120)).Date.AddDays(-10).ToUniversalTime();
-            Collect(Cimv2,
-                "SELECT TimeGenerated, InsertionStrings FROM Win32_NTLogEvent WHERE Logfile = 'System' " +
-                "AND SourceName = 'Microsoft-Windows-WindowsUpdateClient' AND EventCode = 19 " +
-                $"AND TimeGenerated >= '{since:yyyyMMddHHmmss}.000000+000'",
-                row =>
-                {
-                    var strings = row.CimInstanceProperties["InsertionStrings"]?.Value as string[];
-                    var title = strings is { Length: > 0 } ? strings[0] : "";
-                    return string.IsNullOrWhiteSpace(title) ? null
-                        : UpdateTitleCandidate.Create(null, title, UpdateTitleSource.WindowsUpdateHistory,
-                            installedAt: Cim.Date(row, "TimeGenerated"));
-                });
-            // SCCM scan store and deployed updates: exact KB titles as Software Center shows them.
-            Collect(@"root\ccm\SoftwareUpdates\UpdatesStore", "SELECT Article, Title, Status FROM CCM_UpdateStatus",
-                row => UpdateTitleCandidate.Create(Cim.Str(row, "Article"), Cim.Str(row, "Title"), UpdateTitleSource.SccmUpdatesStore,
-                    installed: string.Equals(Cim.Str(row, "Status"), "Installed", StringComparison.OrdinalIgnoreCase)));
-            Collect(ClientSdk, "SELECT ArticleID, Name FROM CCM_SoftwareUpdate",
-                row => UpdateTitleCandidate.Create(Cim.Str(row, "ArticleID"), Cim.Str(row, "Name"), UpdateTitleSource.SccmClientSdk));
+            // Targeted lookup (at most a handful of rows) so bulk Check status stays fast and under WinRM 500 KB limit.
+            var candidates = CollectTargetedSccmCandidates(articles, ct);
             return UpdateTitleMatcher.Match(hotFixes, candidates);
         }, ct);
+
+    public async Task<IReadOnlyList<InstalledUpdateInfo>> GetInstalledUpdateHistoryAsync(int maxCount, CancellationToken ct)
+    {
+        var qfe = await GetRecentInstalledUpdatesAsync(0, ct).ConfigureAwait(false);
+        return await Run<IReadOnlyList<InstalledUpdateInfo>>(() =>
+        {
+            var candidates = new List<UpdateTitleCandidate>();
+            try
+            {
+                var payload = RunLocalPowerShellWithOutput(BuildInstalledHistoryScript(), ct, timeoutSeconds: 30);
+                candidates.AddRange(UpdateTitleMatcher.ParseHistoryPayload(payload));
+            }
+            catch (RemoteOperationException) when (!ct.IsCancellationRequested)
+            {
+                // Fall back to targeted SCCM + QFE if local history script cannot run on this host.
+            }
+            catch (CimException) when (!ct.IsCancellationRequested)
+            {
+                // Fall back to targeted SCCM + QFE.
+            }
+
+            var topArticles = qfe.Take(Math.Max(maxCount, 10))
+                .Select(h => ExtractArticleId(h.HotFixId))
+                .Where(a => a.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (topArticles.Count > 0)
+                candidates.AddRange(CollectTargetedSccmCandidates(topArticles, ct));
+
+            return UpdateTitleMatcher.BuildInstalledHistory(qfe, candidates, maxCount);
+        }, ct).ConfigureAwait(false);
+    }
+
+    private List<UpdateTitleCandidate> CollectTargetedSccmCandidates(IReadOnlyList<string> articles, CancellationToken ct)
+    {
+        var candidates = new List<UpdateTitleCandidate>();
+        var lookupTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 10, 15));
+        void Lookup(string ns, string className, string articleProp, string titleProp, string? extraSelect,
+            Func<CimInstance, UpdateTitleCandidate> map)
+        {
+            var where = string.Join(" OR ", articles.Select(a => $"{articleProp} = '{a}'"));
+            var select = string.IsNullOrEmpty(extraSelect) ? $"{articleProp}, {titleProp}" : $"{articleProp}, {titleProp}, {extraSelect}";
+            try
+            {
+                var rows = Query(ns, $"SELECT {select} FROM {className} WHERE {where}", ct, lookupTimeout);
+                try
+                {
+                    foreach (var row in rows)
+                    {
+                        var c = map(row);
+                        if (c.Title.Length > 0) candidates.Add(c);
+                    }
+                }
+                finally { rows.ForEach(i => i.Dispose()); }
+            }
+            catch (CimException) when (!ct.IsCancellationRequested)
+            {
+                // Optional SCCM title enrichment must never fail a scan.
+            }
+        }
+
+        Lookup(@"root\ccm\SoftwareUpdates\UpdatesStore", "CCM_UpdateStatus", "Article", "Title", "Status",
+            row => UpdateTitleCandidate.Create(Cim.Str(row, "Article"), Cim.Str(row, "Title"), UpdateTitleSource.SccmUpdatesStore,
+                installed: string.Equals(Cim.Str(row, "Status"), "Installed", StringComparison.OrdinalIgnoreCase)));
+        var found = candidates.SelectMany(c => c.Articles).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var missing = articles.Where(a => !found.Contains(a)).ToList();
+        if (missing.Count > 0)
+        {
+            var where = string.Join(" OR ", missing.Select(a => $"ArticleID = '{a}'"));
+            try
+            {
+                var rows = Query(ClientSdk, $"SELECT ArticleID, Name FROM CCM_SoftwareUpdate WHERE {where}", ct, lookupTimeout);
+                try
+                {
+                    foreach (var row in rows)
+                    {
+                        var c = UpdateTitleCandidate.Create(Cim.Str(row, "ArticleID"), Cim.Str(row, "Name"), UpdateTitleSource.SccmClientSdk);
+                        if (c.Title.Length > 0) candidates.Add(c);
+                    }
+                }
+                finally { rows.ForEach(i => i.Dispose()); }
+            }
+            catch (CimException) when (!ct.IsCancellationRequested)
+            {
+                // Optional ClientSDK lookup.
+            }
+        }
+        return candidates;
+    }
 
     internal static string ExtractArticleId(string? hotFixId) => UpdateTitleMatcher.ExtractArticleId(hotFixId);
 
@@ -643,10 +696,25 @@ internal sealed class CimServerConnection : IServerConnection
 
     private void RunLocalPowerShell(string script, CancellationToken ct, bool allowVoidReturn = false)
     {
+        var key = $@"SOFTWARE\SUM-{Guid.NewGuid():N}";
+        var raw = ExecuteLocalPowerShell(WrapScript(script, key, allowVoidReturn), key, ct, timeoutSeconds: 60);
+        ValidateFallbackResult(raw);
+    }
+
+    private string RunLocalPowerShellWithOutput(string script, CancellationToken ct, int timeoutSeconds = 30)
+    {
+        var key = $@"SOFTWARE\SUM-{Guid.NewGuid():N}";
+        var raw = ExecuteLocalPowerShell(WrapOutputScript(script, key), key, ct, timeoutSeconds);
+        if (raw is null || !raw.StartsWith("OK:", StringComparison.Ordinal))
+            throw new RemoteOperationException($"PowerShell query failed: {raw ?? "no result returned"}");
+        return raw[3..];
+    }
+
+    private string? ExecuteLocalPowerShell(string wrappedScript, string key, CancellationToken ct, int timeoutSeconds)
+    {
         // Win32_Process.Create only acknowledges startup. Use a unique, volatile result key
         // restricted by the HKLM software ACL, then remove it via the same CIM session.
-        var key = $@"SOFTWARE\SUM-{Guid.NewGuid():N}";
-        var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(WrapScript(script, key, allowVoidReturn)));
+        var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(wrappedScript));
         var cmd = $"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand {encoded}";
 
         uint pid;
@@ -667,13 +735,13 @@ internal sealed class CimServerConnection : IServerConnection
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
             try
             {
                 var token = timeout.Token;
                 while (true)
                 {
-                    if (token.WaitHandle.WaitOne(500)) token.ThrowIfCancellationRequested();
+                    if (token.WaitHandle.WaitOne(350)) token.ThrowIfCancellationRequested();
                     var running = Query(Cimv2, $"SELECT ProcessId FROM Win32_Process WHERE ProcessId = {pid}", token);
                     running.ForEach(i => i.Dispose());
                     if (running.Count == 0) break;
@@ -688,12 +756,12 @@ internal sealed class CimServerConnection : IServerConnection
                 using var read = _session.InvokeMethod(Cimv2, "StdRegProv", "GetStringValue", args, readOptions);
                 var code = RequireReturnCode(read.ReturnValue?.Value, "GetStringValue");
                 if (code != 0)
-                    throw new RemoteOperationException($"PowerShell result unavailable (registry error {code}). SCCM outcome unknown.");
-                ValidateFallbackResult(read.OutParameters["sValue"]?.Value as string);
+                    throw new RemoteOperationException($"PowerShell result unavailable (registry error {code}).");
+                return read.OutParameters["sValue"]?.Value as string;
             }
             catch (Exception ex) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
             {
-                throw new RemoteOperationException("PowerShell timed out after 60 seconds. SCCM outcome unknown.", ex);
+                throw new RemoteOperationException($"PowerShell timed out after {timeoutSeconds} seconds.", ex);
             }
         }
         finally
@@ -711,6 +779,78 @@ internal sealed class CimServerConnection : IServerConnection
             catch (CimException) { /* Volatile key also expires at reboot. */ }
         }
     }
+
+    internal static string WrapOutputScript(string script, string key) => $$"""
+        $ErrorActionPreference = 'Stop'
+        $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('{{key}}', [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
+        try {
+            $lines = @(& { {{script}} })
+            $text = ($lines -join "`n")
+            if ($text.Length -gt 60000) { $text = $text.Substring(0, 60000) }
+            $key.SetValue('Result', 'OK:' + $text)
+        } catch {
+            $key.SetValue('Result', 'Error: ' + $_.Exception.Message)
+            exit 1
+        } finally { $key.Dispose() }
+        """;
+
+    /// <summary>
+    /// Fast local collector for installed OS, .NET Framework, and Servicing Stack updates:
+    /// 1) WUA COM QueryHistory (~100 ms), 2) indexed Get-WinEvent fallback (~400 ms), 3) CBS Servicing Stack packages.
+    /// </summary>
+    internal static string BuildInstalledHistoryScript() => """
+        $noise = 'KB2267602|KB4052623|KB890830|KB915597|KB2461484|KB4023057|KB5001716|Security Intelligence|Defender Antivirus|Malicious Software Removal|WindowsAppRuntime'
+        $rows = New-Object System.Collections.Generic.List[string]
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        function Add-Row([DateTime]$dt, [string]$title) {
+            if ([string]::IsNullOrWhiteSpace($title) -or $title -match $noise) { return }
+            $t = ($title -replace '[\r\n\t]+', ' ').Trim()
+            if ($t -notmatch 'KB\d{5,8}|Servicing Stack|\.NET') { return }
+            if ($seen.Add($t)) { $rows.Add($dt.ToString('yyyy-MM-dd HH:mm:ss') + "`t" + $t) }
+        }
+        try {
+            $s = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+            $n = $s.GetTotalHistoryCount()
+            if ($n -gt 0) {
+                foreach ($h in $s.QueryHistory(0, [Math]::Min($n, 300))) {
+                    if ($h.ResultCode -eq 2 -and $h.Operation -eq 1) {
+                        Add-Row $h.Date.ToLocalTime() $h.Title
+                        if ($rows.Count -ge 25) { break }
+                    }
+                }
+            }
+        } catch { }
+        if ($rows.Count -lt 10) {
+            try {
+                $evs = Get-WinEvent -FilterHashtable @{ LogName='System'; ProviderName='Microsoft-Windows-WindowsUpdateClient'; Id=19 } -MaxEvents 300 -ErrorAction SilentlyContinue
+                foreach ($e in $evs) {
+                    if ($e.Properties.Count -gt 0 -and $e.TimeCreated) {
+                        Add-Row $e.TimeCreated ([string]$e.Properties[0].Value)
+                        if ($rows.Count -ge 25) { break }
+                    }
+                }
+            } catch { }
+        }
+        try {
+            $cbsRoot = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
+            $hasDotNet = @($rows | Where-Object { $_ -match '\.NET' }).Count -gt 0
+            $cbsKeys = (Get-Item $cbsRoot -ErrorAction SilentlyContinue).GetSubKeyNames() | Where-Object {
+                $_ -like 'Package_for_ServicingStack*' -or (-not $hasDotNet -and $_ -like 'Package_for_DotNetRollup*')
+            }
+            foreach ($k in $cbsKeys) {
+                $p = Get-ItemProperty "$cbsRoot\$k" -ErrorAction SilentlyContinue
+                if ($p.CurrentState -eq 112 -and $null -ne $p.InstallTimeHigh -and $null -ne $p.InstallTimeLow) {
+                    $ft = ([Int64]$p.InstallTimeHigh -shl 32) -bor ([Int64]$p.InstallTimeLow -band 0xFFFFFFFFL)
+                    if ($ft -gt 0) {
+                        $ver = ($k -split '~~')[-1]
+                        $label = if ($k -like 'Package_for_DotNetRollup*') { ".NET Framework Cumulative Update ($ver)" } else { "Servicing Stack Update ($ver)" }
+                        Add-Row ([DateTime]::FromFileTime($ft)) $label
+                    }
+                }
+            }
+        } catch { }
+        $rows
+        """;
 
     private static uint RequireReturnCode(object? value, string method) =>
         value is null ? throw new RemoteOperationException($"{method} did not return a result.") : Cim.ToUInt(value);

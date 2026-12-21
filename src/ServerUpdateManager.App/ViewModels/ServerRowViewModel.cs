@@ -50,7 +50,11 @@ public sealed partial class ServerRowViewModel : ObservableObject
     [ObservableProperty] private ServerHealth _health;
     [ObservableProperty] private IReadOnlyList<SoftwareUpdateInfo> _updates = [];
     [ObservableProperty] private IReadOnlyList<InstalledUpdateInfo> _recentInstalledUpdates = [];
+    [ObservableProperty] private bool _isLoadingHistory;
+    [ObservableProperty] private string _historyStatus = "";
     [ObservableProperty] private RebootStatus? _reboot;
+
+    public bool HistoryLoaded { get; private set; }
 
     public bool IsIndeterminate => IsBusy && !HasProgress;
 
@@ -83,6 +87,8 @@ public sealed partial class ServerRowViewModel : ObservableObject
         LastScan = DateTime.Now;
         ApplyUpdates(s.ConfigMgrClientPresent ? s.Updates : null);
         RecentInstalledUpdates = s.RecentInstalledUpdates ?? [];
+        HistoryLoaded = false;
+        HistoryStatus = "";
         LastUpdateInstalled = RecentInstalledUpdates
             .Where(u => u.InstalledOn.HasValue)
             .Select(u => u.InstalledOn)
@@ -99,6 +105,15 @@ public sealed partial class ServerRowViewModel : ObservableObject
         Cve2026105519Text = s.CvePatches?.Cve2026105519Patched?.ToString() ?? "";
         ApplyReboot(s.Reboot);
         if (!s.ConfigMgrClientPresent) Message = "ConfigMgr client is not installed";
+    }
+
+    public void ApplyInstalledHistory(IReadOnlyList<InstalledUpdateInfo> history)
+    {
+        RecentInstalledUpdates = history;
+        HistoryLoaded = true;
+        var newest = history.Where(u => u.InstalledOn.HasValue).Select(u => u.InstalledOn).DefaultIfEmpty().Max();
+        if (newest is not null && (LastUpdateInstalled is null || newest > LastUpdateInstalled))
+            LastUpdateInstalled = newest;
     }
 
     public void ApplyRebootCheck(RebootCheckResult result)
@@ -131,6 +146,8 @@ public sealed partial class ServerRowViewModel : ObservableObject
         RebootPending = false;
         Updates = [];
         RecentInstalledUpdates = [];
+        HistoryLoaded = false;
+        HistoryStatus = "";
         OperatingSystem = Connection = TimeZone = UptimeText = IisText = RebootText = "";
         Iis2BleedText = NemesIisText = Cve2026105519Text = "";
     }

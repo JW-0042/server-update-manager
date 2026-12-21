@@ -36,11 +36,17 @@ public interface IServerConnection : IDisposable
     Task<IReadOnlyList<InstalledUpdateInfo>> GetRecentInstalledUpdatesAsync(int count, CancellationToken ct);
 
     /// <summary>
-    /// Full update titles for QFE hotfixes (Windows Update install history and SCCM), keyed by HotFixId
-    /// (e.g. "KB5143584" -> "2026-12 Cumulative Update for Windows Server 2019 ... (KB5143584)").
+    /// Fast targeted SCCM update title lookup for the given QFE hotfixes (used during bulk Check status).
     /// </summary>
     Task<IReadOnlyDictionary<string, string>> GetUpdateTitlesByKbAsync(IReadOnlyList<InstalledUpdateInfo> hotFixes, CancellationToken ct) =>
         Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Complete recent installed update history (OS, .NET Framework, Servicing Stack) combining
+    /// WUA history, Windows Update event log fallback, CBS Servicing Stack packages, and QFE.
+    /// </summary>
+    Task<IReadOnlyList<InstalledUpdateInfo>> GetInstalledUpdateHistoryAsync(int maxCount, CancellationToken ct) =>
+        GetRecentInstalledUpdatesAsync(maxCount, ct);
 
     /// <summary>File version of .NET Framework 4.x System.Web.dll, or null if not present/readable.</summary>
     Task<string?> GetDotNetSystemWebVersionAsync(CancellationToken ct) => Task.FromResult<string?>(null);

@@ -28,7 +28,7 @@ public sealed class WpfDialogs(Window owner) : IUiDialogs
     }
 
     public void ShowServerDetail(ServerRowViewModel row) =>
-        new ServerDetailWindow { Owner = owner, DataContext = row }.Show();
+        new ServerDetailWindow(App.Services.Operations) { Owner = owner, DataContext = row }.Show();
 
     public void ShowAdBrowser(MainViewModel main) =>
         new AdBrowserWindow { Owner = owner, DataContext = new AdBrowserViewModel(App.Services, main) }.Show();
