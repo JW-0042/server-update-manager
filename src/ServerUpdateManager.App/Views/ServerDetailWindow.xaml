@@ -13,6 +13,10 @@
                 <Run Text="   Checked: " /><Run Text="{Binding LastScan, Mode=OneWay, StringFormat=g}" />
             </TextBlock>
             <TextBlock>
+                <Run Text="Server time: " /><Run Text="{Binding ServerTime, Mode=OneWay, StringFormat=g}" />
+                <Run Text="   Time zone: " /><Run Text="{Binding TimeZone, Mode=OneWay}" />
+            </TextBlock>
+            <TextBlock>
                 <Run Text="Pending restart: " /><Run Text="{Binding RebootText, Mode=OneWay}" />
                 <Run Text="   ConfigMgr deadline: " /><Run Text="{Binding Reboot.ConfigMgrRebootDeadline, Mode=OneWay, StringFormat=g}" />
             </TextBlock>

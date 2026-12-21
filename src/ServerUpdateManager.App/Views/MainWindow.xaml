@@ -26,6 +26,8 @@
                 <TextBlock DockPanel.Dock="Right" Text="{Binding SignedInAs}" VerticalAlignment="Center" Foreground="#555" />
                 <StackPanel Orientation="Horizontal">
                     <Button Content="{Binding ToggleGroupsLabel}" Command="{Binding ToggleGroupsCommand}" />
+                    <Button x:Name="ColumnsButton" Content="{Binding ColumnsButtonLabel}" Click="OnColumnsButtonClick"
+                            ToolTip="Show or hide columns in the servers table (saved across restarts)" />
                     <Button Content="AD browser…" Command="{Binding OpenAdBrowserCommand}" />
                     <Button Content="Export CSV" Command="{Binding ExportCsvCommand}" />
                     <Button Content="Log folder" Command="{Binding OpenLogFolderCommand}" />
@@ -107,7 +109,8 @@
 
                 <DataGrid x:Name="ServerGrid" ItemsSource="{Binding Servers}" SelectionMode="Extended"
                           RowStyle="{StaticResource RowStyle}" SelectionChanged="OnServerSelectionChanged"
-                          MouseDoubleClick="OnServerDoubleClick" PreviewMouseRightButtonDown="OnServerRightClick">
+                          MouseDoubleClick="OnServerDoubleClick" PreviewMouseRightButtonDown="OnServerRightClick"
+                          ContextMenuOpening="OnServerContextMenuOpening">
                     <DataGrid.ContextMenu>
                         <ContextMenu Opened="OnServerContextMenuOpened">
                             <MenuItem x:Name="CopyCellMenuItem" Header="Copy cell" Click="OnCopyCell" />
@@ -121,6 +124,8 @@
                         <DataGridTextColumn Header="Server" Binding="{Binding Host}" Width="Auto" MinWidth="110" />
                         <DataGridTextColumn Header="WinRM" Binding="{Binding Connection}" Width="Auto" />
                         <DataGridTextColumn Header="OS" Binding="{Binding OperatingSystem}" Width="Auto" />
+                        <DataGridTextColumn Header="Server time" Binding="{Binding ServerTime, StringFormat=g}" Width="Auto" />
+                        <DataGridTextColumn Header="Time zone" Binding="{Binding TimeZone}" Width="Auto" />
                         <DataGridTextColumn Header="IIS" Binding="{Binding IisText}" Width="Auto" />
                         <DataGridTextColumn x:Name="Iis2BleedColumn" Header="IIS2Bleed" Binding="{Binding Iis2BleedText}" Width="Auto" Visibility="Collapsed" />
                         <DataGridTextColumn x:Name="NemesIisColumn" Header="NemesIIS" Binding="{Binding NemesIisText}" Width="Auto" Visibility="Collapsed" />

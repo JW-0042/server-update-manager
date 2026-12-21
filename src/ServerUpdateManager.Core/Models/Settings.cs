@@ -54,5 +54,6 @@ public sealed class AppSettings
     public bool CheckNemesIis { get; set; }
     public bool CheckCve2026105519 { get; set; }
     public bool ShowGroups { get; set; } = true;
+    public List<string> HiddenColumns { get; set; } = new();
     public AdDeviceType AdDeviceType { get; set; } = AdDeviceType.Servers;
 }

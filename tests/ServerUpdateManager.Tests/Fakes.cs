@@ -55,6 +55,8 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
     public RebootStatus Reboot { get; set; } = RebootStatus.NotPending;
     public IReadOnlyList<InstalledUpdateInfo> InstalledUpdates { get; set; } = [];
     public int? OsUbr { get; set; }
+    public DateTime? ServerLocalTime { get; set; }
+    public string? ServerTimeZone { get; set; }
     public string? DotNetSystemWebVersion { get; set; }
     public Queue<DateTime> BootTimes { get; } = new();
     private DateTime _lastBoot = new(2026, 12, 1);
@@ -82,7 +84,7 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
     public Task<OperatingSystemInfo> GetOperatingSystemAsync(CancellationToken ct)
     {
         if (BootTimes.Count > 0) _lastBoot = BootTimes.Dequeue();
-        return Task.FromResult(new OperatingSystemInfo("Windows Server 2022", "10.0.20348", _lastBoot, OsUbr));
+        return Task.FromResult(new OperatingSystemInfo("Windows Server 2022", "10.0.20348", _lastBoot, OsUbr, ServerLocalTime, ServerTimeZone));
     }
 
     public Task<string?> GetDotNetSystemWebVersionAsync(CancellationToken ct) =>

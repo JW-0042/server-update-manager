@@ -171,7 +171,7 @@ internal sealed class CimServerConnection : IServerConnection
 
     public Task<OperatingSystemInfo> GetOperatingSystemAsync(CancellationToken ct) => Run(() =>
     {
-        var list = Query(Cimv2, "SELECT Caption, Version, LastBootUpTime, WindowsDirectory FROM Win32_OperatingSystem", ct);
+        var list = Query(Cimv2, "SELECT Caption, Version, LastBootUpTime, WindowsDirectory, LocalDateTime, CurrentTimeZone FROM Win32_OperatingSystem", ct);
         try
         {
             if (list.Count == 0)
@@ -189,11 +189,32 @@ internal sealed class CimServerConnection : IServerConnection
             {
                 // Older/restricted hosts without UBR still return OS info.
             }
+
+            var tzOffset = Cim.ToNullableInt(os.CimInstanceProperties["CurrentTimeZone"]?.Value);
+            var serverLocalTime = Cim.ToServerLocalTime(os.CimInstanceProperties["LocalDateTime"]?.Value, tzOffset);
+            string? tzName = null;
+            try
+            {
+                var tzList = Query(Cimv2, "SELECT StandardName FROM Win32_TimeZone", ct);
+                try
+                {
+                    if (tzList.Count > 0)
+                        tzName = Cim.Str(tzList[0], "StandardName");
+                }
+                finally { tzList.ForEach(i => i.Dispose()); }
+            }
+            catch (CimException) when (!ct.IsCancellationRequested)
+            {
+                // Fall back to numeric UTC offset if Win32_TimeZone is unavailable.
+            }
+
             return new OperatingSystemInfo(
                 Cim.Str(os, "Caption"),
                 Cim.Str(os, "Version"),
                 Cim.Date(os, "LastBootUpTime") ?? DateTime.MinValue,
-                ubr);
+                ubr,
+                serverLocalTime,
+                Cim.FormatTimeZone(tzOffset, tzName));
         }
         finally { list.ForEach(i => i.Dispose()); }
     }, ct);
@@ -630,6 +651,43 @@ internal static class Cim
         DateTime d when d.Year > 1971 => d.ToLocalTime(),
         _ => null,
     };
+
+    public static int? ToNullableInt(object? v) => v switch
+    {
+        null => null,
+        short s => s,
+        int i => i,
+        long l when l is >= int.MinValue and <= int.MaxValue => (int)l,
+        ushort us => us,
+        uint ui when ui <= int.MaxValue => (int)ui,
+        _ => int.TryParse(v.ToString(), out var parsed) ? parsed : null,
+    };
+
+    /// <summary>
+    /// Converts CIM LocalDateTime to the remote server's own wall-clock time using its CurrentTimeZone offset
+    /// (in minutes from UTC), so servers in other time zones display their own local time instead of the admin PC's.
+    /// </summary>
+    public static DateTime? ToServerLocalTime(object? v, int? offsetMinutes)
+    {
+        if (v is not DateTime d || d.Year <= 1971) return null;
+        if (offsetMinutes is int off && off is >= -840 and <= 840)
+            return DateTime.SpecifyKind(d.ToUniversalTime().AddMinutes(off), DateTimeKind.Unspecified);
+        return d.ToLocalTime();
+    }
+
+    public static string? FormatTimeZone(int? offsetMinutes, string? standardName)
+    {
+        string? utc = null;
+        if (offsetMinutes is int off && off is >= -840 and <= 840)
+        {
+            var sign = off >= 0 ? "+" : "-";
+            var abs = Math.Abs(off);
+            utc = $"UTC{sign}{abs / 60:D2}:{abs % 60:D2}";
+        }
+        var name = standardName?.Trim();
+        if (string.IsNullOrEmpty(name)) return utc;
+        return utc is null ? name : $"{utc} ({name})";
+    }
 
     /// <summary>
     /// Parses Win32_QuickFixEngineering.InstalledOn, which is usually a US date string ("M/d/yyyy"),

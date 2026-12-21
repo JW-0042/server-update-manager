@@ -395,6 +395,40 @@ public sealed class RegressionTests : IDisposable
     }
 
     [Fact]
+    public async Task Scan_populates_server_time_and_timezone_and_persists_hidden_columns()
+    {
+        // Verify cross-timezone wall-clock conversion and timezone formatting.
+        var utcInstant = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(new DateTime(2026, 12, 21, 7, 0, 0), Cim.ToServerLocalTime(utcInstant, -300));
+        Assert.Equal("UTC-05:00 (Eastern Standard Time)", Cim.FormatTimeZone(-300, "Eastern Standard Time"));
+        Assert.Equal("UTC+05:30", Cim.FormatTimeZone(330, null));
+
+        _server.ServerLocalTime = new DateTime(2026, 12, 21, 10, 15, 0);
+        _server.ServerTimeZone = "UTC+01:00 (Central Europe Standard Time)";
+        await _main.ScanCommand.ExecuteAsync(null);
+        var row = _main.Servers.Single();
+        Assert.Equal(new DateTime(2026, 12, 21, 10, 15, 0), row.ServerTime);
+        Assert.Equal("UTC+01:00 (Central Europe Standard Time)", row.TimeZone);
+
+        // Hide columns and verify persistence across restart (new AppServices + MainViewModel).
+        _main.SetColumnHidden("Time zone", true);
+        _main.SetColumnHidden("WinRM", true);
+        Assert.Equal(2, _main.HiddenColumnCount);
+        Assert.Equal("Columns (2 hidden) ▾", _main.ColumnsButtonLabel);
+
+        using var reloadedServices = new AppServices(new AppPaths(_temp.FullName, _temp.FullName), _server, time: new InstantTimeProvider());
+        var reloadedMain = new MainViewModel(reloadedServices);
+        Assert.True(reloadedMain.IsColumnHidden("Time zone"));
+        Assert.True(reloadedMain.IsColumnHidden("winrm"));
+        Assert.False(reloadedMain.IsColumnHidden("Server time"));
+        Assert.Equal(2, reloadedMain.HiddenColumnCount);
+
+        reloadedMain.ShowAllColumns();
+        Assert.Equal(0, reloadedMain.HiddenColumnCount);
+        Assert.Equal("Columns ▾", reloadedMain.ColumnsButtonLabel);
+    }
+
+    [Fact]
     public void Cache_is_scoped_to_domain_and_user()
     {
         var p = _services.Paths;

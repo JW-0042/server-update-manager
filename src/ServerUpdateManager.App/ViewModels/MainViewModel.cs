@@ -72,6 +72,47 @@ public sealed partial class MainViewModel : ObservableObject
 
     public string ToggleGroupsLabel => ShowGroups ? "Hide groups" : "Show groups";
 
+    public int HiddenColumnCount => _services.Settings.HiddenColumns?.Count ?? 0;
+
+    public string ColumnsButtonLabel => HiddenColumnCount > 0
+        ? $"Columns ({HiddenColumnCount} hidden) ▾"
+        : "Columns ▾";
+
+    public bool IsColumnHidden(string key) =>
+        _services.Settings.HiddenColumns?.Any(c => string.Equals(c, key, StringComparison.OrdinalIgnoreCase)) == true;
+
+    public void SetColumnHidden(string key, bool hidden)
+    {
+        _services.Settings.HiddenColumns ??= new List<string>();
+        var list = _services.Settings.HiddenColumns;
+        var changed = false;
+        if (hidden)
+        {
+            if (!list.Any(c => string.Equals(c, key, StringComparison.OrdinalIgnoreCase)))
+            {
+                list.Add(key);
+                changed = true;
+            }
+        }
+        else
+        {
+            changed = list.RemoveAll(c => string.Equals(c, key, StringComparison.OrdinalIgnoreCase)) > 0;
+        }
+        if (!changed) return;
+        _services.SaveSettings();
+        OnPropertyChanged(nameof(HiddenColumnCount));
+        OnPropertyChanged(nameof(ColumnsButtonLabel));
+    }
+
+    public void ShowAllColumns()
+    {
+        if (_services.Settings.HiddenColumns is not { Count: > 0 } list) return;
+        list.Clear();
+        _services.SaveSettings();
+        OnPropertyChanged(nameof(HiddenColumnCount));
+        OnPropertyChanged(nameof(ColumnsButtonLabel));
+    }
+
     [RelayCommand]
     private void ToggleGroups() => ShowGroups = !ShowGroups;
 
@@ -579,9 +620,9 @@ public sealed partial class MainViewModel : ObservableObject
         var path = Dialogs.PickSaveFile($"servers-{DateTime.Now:yyyyMMdd-HHmm}.csv", "CSV (*.csv)|*.csv");
         if (path is null) return;
         static string Q(object? v) => "\"" + (v?.ToString() ?? "").Replace("\"", "\"\"") + "\"";
-        var lines = new List<string> { "Server;WinRM;OS;IIS;IIS2Bleed;NemesIIS;CVE-2026-105519;Last boot;Uptime;Last update;Updates;Pending restart;Job;Message" };
+        var lines = new List<string> { "Server;WinRM;OS;Server time;Time zone;IIS;IIS2Bleed;NemesIIS;CVE-2026-105519;Last boot;Uptime;Last update;Updates;Pending restart;Job;Message" };
         lines.AddRange(Servers.Select(s => string.Join(";",
-            Q(s.Host), Q(s.Connection), Q(s.OperatingSystem), Q(s.IisText),
+            Q(s.Host), Q(s.Connection), Q(s.OperatingSystem), Q(s.ServerTime?.ToString("g")), Q(s.TimeZone), Q(s.IisText),
             Q(s.Iis2BleedText), Q(s.NemesIisText), Q(s.Cve2026105519Text),
             Q(s.LastBoot), Q(s.UptimeText), Q(s.LastUpdateInstalled?.ToString("d")), Q(s.UpdateCount), Q(s.RebootText), Q(s.JobState), Q(s.Message))));
         System.IO.File.WriteAllLines(path, lines, new System.Text.UTF8Encoding(true));

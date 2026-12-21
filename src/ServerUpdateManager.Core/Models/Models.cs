@@ -149,7 +149,13 @@ public sealed record RebootStatus(
     public static RebootStatus NotPending { get; } = new(false, false, null, false, false, false);
 }
 
-public sealed record OperatingSystemInfo(string Caption, string Version, DateTime LastBootUpTime, int? Ubr = null);
+public sealed record OperatingSystemInfo(
+    string Caption,
+    string Version,
+    DateTime LastBootUpTime,
+    int? Ubr = null,
+    DateTime? LocalDateTime = null,
+    string? TimeZone = null);
 
 /// <summary>An installed Windows hotfix/update from Win32_QuickFixEngineering.</summary>
 public sealed record InstalledUpdateInfo(string HotFixId, string Description, DateTime? InstalledOn);

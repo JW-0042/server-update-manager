@@ -21,6 +21,8 @@ public sealed partial class ServerRowViewModel : ObservableObject
 
     [ObservableProperty] private string _connection = "";
     [ObservableProperty] private string _operatingSystem = "";
+    [ObservableProperty] private DateTime? _serverTime;
+    [ObservableProperty] private string _timeZone = "";
     [ObservableProperty] private DateTime? _lastBoot;
     [ObservableProperty] private TimeSpan? _uptime;
     [ObservableProperty] private string _uptimeText = "";
@@ -73,6 +75,8 @@ public sealed partial class ServerRowViewModel : ObservableObject
         _needsFullScan = false;
         Connection = s.Transport == WinRmTransport.Https ? "HTTPS" : "HTTP";
         OperatingSystem = s.OperatingSystem.Caption.Replace("Microsoft ", "");
+        ServerTime = s.OperatingSystem.LocalDateTime;
+        TimeZone = s.OperatingSystem.TimeZone ?? "";
         LastBoot = s.OperatingSystem.LastBootUpTime > DateTime.MinValue ? s.OperatingSystem.LastBootUpTime : null;
         Uptime = LastBoot is { } boot ? MaxZero(DateTime.Now - boot) : null;
         UptimeText = FormatUptime(Uptime);
@@ -120,14 +124,14 @@ public sealed partial class ServerRowViewModel : ObservableObject
         _needsFullScan = true;
         if (preserveSnapshot) return;
         // A partial check cannot revalidate a failed full scan or an interrupted installation.
-        LastScan = UpdatesCheckedAt = LastBoot = LastUpdateInstalled = null;
+        LastScan = UpdatesCheckedAt = ServerTime = LastBoot = LastUpdateInstalled = null;
         Uptime = null;
         UpdateCount = null;
         Reboot = null;
         RebootPending = false;
         Updates = [];
         RecentInstalledUpdates = [];
-        OperatingSystem = Connection = UptimeText = IisText = RebootText = "";
+        OperatingSystem = Connection = TimeZone = UptimeText = IisText = RebootText = "";
         Iis2BleedText = NemesIisText = Cve2026105519Text = "";
     }
 

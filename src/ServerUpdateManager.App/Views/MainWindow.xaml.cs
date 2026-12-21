@@ -1,6 +1,7 @@
 using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using ServerUpdateManager.App.ViewModels;
@@ -22,7 +23,7 @@ public partial class MainWindow : Window
             if (DataContext is not MainViewModel vm) return;
             vm.Dialogs = new WpfDialogs(this);
             ApplyGroupsVisibility(vm.ShowGroups);
-            ApplyCveColumnVisibility(vm);
+            ApplyColumnVisibility(vm);
             vm.PropertyChanged += (_, args) =>
             {
                 if (args.PropertyName == nameof(MainViewModel.ShowGroups))
@@ -30,7 +31,7 @@ public partial class MainWindow : Window
                 else if (args.PropertyName is nameof(MainViewModel.CheckIis2Bleed)
                          or nameof(MainViewModel.CheckNemesIis)
                          or nameof(MainViewModel.CheckCve2026105519))
-                    ApplyCveColumnVisibility(vm);
+                    ApplyColumnVisibility(vm);
             };
             vm.SelectRowsRequested += rows =>
             {
@@ -44,11 +45,88 @@ public partial class MainWindow : Window
         };
     }
 
-    private void ApplyCveColumnVisibility(MainViewModel vm)
+    private static string ColumnKey(DataGridColumn col) => col.Header?.ToString() ?? "";
+
+    private bool IsColumnEnabled(DataGridColumn col, MainViewModel vm)
     {
-        Iis2BleedColumn.Visibility = vm.CheckIis2Bleed ? Visibility.Visible : Visibility.Collapsed;
-        NemesIisColumn.Visibility = vm.CheckNemesIis ? Visibility.Visible : Visibility.Collapsed;
-        Cve2026105519Column.Visibility = vm.CheckCve2026105519 ? Visibility.Visible : Visibility.Collapsed;
+        if (ReferenceEquals(col, Iis2BleedColumn)) return vm.CheckIis2Bleed;
+        if (ReferenceEquals(col, NemesIisColumn)) return vm.CheckNemesIis;
+        if (ReferenceEquals(col, Cve2026105519Column)) return vm.CheckCve2026105519;
+        return true;
+    }
+
+    private void ApplyColumnVisibility(MainViewModel vm)
+    {
+        foreach (var col in ServerGrid.Columns)
+        {
+            var key = ColumnKey(col);
+            var visible = IsColumnEnabled(col, vm) && !vm.IsColumnHidden(key);
+            col.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private ContextMenu BuildColumnsMenu(MainViewModel vm, DataGridColumn? headerColumn = null)
+    {
+        var menu = new ContextMenu();
+        if (headerColumn is not null)
+        {
+            var key = ColumnKey(headerColumn);
+            if (!string.IsNullOrEmpty(key))
+            {
+                var hideItem = new MenuItem { Header = $"Hide \"{key}\"" };
+                hideItem.Click += (_, _) =>
+                {
+                    vm.SetColumnHidden(key, true);
+                    ApplyColumnVisibility(vm);
+                };
+                menu.Items.Add(hideItem);
+                menu.Items.Add(new Separator());
+            }
+        }
+
+        var showAll = new MenuItem
+        {
+            Header = "Show all columns",
+            IsEnabled = vm.HiddenColumnCount > 0,
+        };
+        showAll.Click += (_, _) =>
+        {
+            vm.ShowAllColumns();
+            ApplyColumnVisibility(vm);
+        };
+
+        foreach (var col in ServerGrid.Columns)
+        {
+            if (!IsColumnEnabled(col, vm)) continue;
+            var key = ColumnKey(col);
+            if (string.IsNullOrEmpty(key)) continue;
+            var item = new MenuItem
+            {
+                Header = key,
+                IsCheckable = true,
+                IsChecked = !vm.IsColumnHidden(key),
+                StaysOpenOnClick = true,
+            };
+            item.Click += (_, _) =>
+            {
+                vm.SetColumnHidden(key, !item.IsChecked);
+                ApplyColumnVisibility(vm);
+                showAll.IsEnabled = vm.HiddenColumnCount > 0;
+            };
+            menu.Items.Add(item);
+        }
+
+        menu.Items.Add(new Separator());
+        menu.Items.Add(showAll);
+        return menu;
+    }
+
+    private void OnColumnsButtonClick(object sender, RoutedEventArgs e)
+    {
+        var menu = BuildColumnsMenu(Vm);
+        menu.PlacementTarget = ColumnsButton;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
     }
 
     private void ApplyGroupsVisibility(bool visible)
@@ -86,6 +164,19 @@ public partial class MainWindow : Window
         var rowElement = FindVisualParent<DataGridRow>(e.OriginalSource as DependencyObject);
         if (rowElement?.Item is ServerRowViewModel row)
             Vm.ShowDetailCommand.Execute(row);
+    }
+
+    private void OnServerContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        var header = FindVisualParent<DataGridColumnHeader>(e.OriginalSource as DependencyObject);
+        if (header?.Column is not null)
+        {
+            var menu = BuildColumnsMenu(Vm, header.Column);
+            menu.PlacementTarget = header;
+            menu.Placement = PlacementMode.MousePoint;
+            menu.IsOpen = true;
+            e.Handled = true;
+        }
     }
 
     private void OnServerRightClick(object sender, MouseButtonEventArgs e)
@@ -132,7 +223,15 @@ public partial class MainWindow : Window
     private void OnCopyRow(object sender, RoutedEventArgs e)
     {
         if (_rightClickedRow is not { } r) return;
-        var fields = new List<string> { r.Host, r.Connection, r.OperatingSystem, r.IisText };
+        var fields = new List<string>
+        {
+            r.Host,
+            r.Connection,
+            r.OperatingSystem,
+            r.ServerTime?.ToString("g") ?? "",
+            r.TimeZone,
+            r.IisText,
+        };
         if (Vm.CheckIis2Bleed) fields.Add(r.Iis2BleedText);
         if (Vm.CheckNemesIis) fields.Add(r.NemesIisText);
         if (Vm.CheckCve2026105519) fields.Add(r.Cve2026105519Text);
