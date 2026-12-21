@@ -581,4 +581,25 @@ public sealed class RegressionTests : IDisposable
         public void ShowServerDetail(ServerRowViewModel row) => throw new NotSupportedException();
         public void ShowAdBrowser(MainViewModel main) => throw new NotSupportedException();
     }
+
+    [Fact]
+    public void CompletedRowProgress_DoesNotOverwriteTheFinalResult()
+    {
+        var row = new ServerRowViewModel("srv01.corp.test");
+        var progress = new MainViewModel.RowProgress(row);
+
+        progress.Report(new OperationProgress("Installing: 0/1 done", 40, [FakeServer.Update("KB5143584", Installing, 40)]));
+        Assert.Equal("Installing: 0/1 done", row.Message);
+        Assert.Equal(40, row.Progress);
+
+        // The job applies its final scan, then a report that was still queued for the UI arrives.
+        progress.Complete();
+        row.Cve2026105519Text = "Yes";
+        row.Message = "Online, boot 12/21/2026 10:50 AM";
+        progress.Report(new OperationProgress("Online after restart", 100, [FakeServer.Update("KB5143584", InstallComplete, 100)]));
+
+        Assert.Equal("Yes", row.Cve2026105519Text);
+        Assert.Equal("Online, boot 12/21/2026 10:50 AM", row.Message);
+        Assert.Equal(40, row.Progress);
+    }
 }

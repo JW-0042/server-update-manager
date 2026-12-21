@@ -429,7 +429,16 @@ public sealed partial class MainViewModel : ObservableObject
         return RunJobAsync("Install", async (row, ct) =>
         {
             var progress = new RowProgress(row);
-            var r = await _services.Operations.InstallAllAsync(row.Host, progress, ct);
+            InstallResult r;
+            try
+            {
+                r = await _services.Operations.InstallAllAsync(row.Host, progress, ct);
+            }
+            finally
+            {
+                // Progress updates still queued for the UI must not overwrite the final result or an error.
+                progress.Complete();
+            }
             var status = await _services.Operations.ScanWithRetryAsync(row.Host, 3, TimeSpan.FromSeconds(5), ct);
 
             var summary = r.Requested == 0
@@ -480,7 +489,17 @@ public sealed partial class MainViewModel : ObservableObject
         var comment = $"Server Update Manager: restart after installing updates ({_services.OperatorName})";
         return RunJobAsync("Restart", async (row, ct) =>
         {
-            var status = await _services.Operations.RestartAndScanAsync(row.Host, comment, new RowProgress(row), ct);
+            var progress = new RowProgress(row);
+            ServerStatus status;
+            try
+            {
+                status = await _services.Operations.RestartAndScanAsync(row.Host, comment, progress, ct);
+            }
+            finally
+            {
+                // The last "Online after restart" report must not reset the patch checks of the final scan.
+                progress.Complete();
+            }
             OnUi(() => row.ApplyStatus(status));
             return $"Online, boot {status.OperatingSystem.LastBootUpTime:g}";
         }, targets);
@@ -640,11 +659,20 @@ public sealed partial class MainViewModel : ObservableObject
         });
     }
 
-    /// <summary>Marshals progress updates onto the WPF UI thread.</summary>
-    private sealed class RowProgress(ServerRowViewModel row) : IProgress<OperationProgress>
+    /// <summary>
+    /// Marshals progress updates onto the WPF UI thread. Reports are posted asynchronously, so one can still be
+    /// queued when the job applies its final result through a synchronous dispatcher call. After
+    /// <see cref="Complete"/>, queued and later reports are dropped instead of overwriting that result.
+    /// </summary>
+    internal sealed class RowProgress(ServerRowViewModel row) : IProgress<OperationProgress>
     {
+        private volatile bool _completed;
+
+        public void Complete() => _completed = true;
+
         public void Report(OperationProgress value) => PostUi(() =>
         {
+            if (_completed) return;
             row.Message = value.Message;
             if (value.Updates is { } updates) row.ApplyUpdateProgress(updates);
             if (value.Percent is int p)

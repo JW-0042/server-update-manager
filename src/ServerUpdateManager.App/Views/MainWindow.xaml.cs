@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using ServerUpdateManager.App.ViewModels;
 
 namespace ServerUpdateManager.App.Views;
@@ -13,6 +14,7 @@ public partial class MainWindow : Window
     private GridLength _savedGroupsWidth = new(240);
     private string _rightClickedCellText = "";
     private ServerRowViewModel? _rightClickedRow;
+    private bool _logScrollPending;
 
     public MainWindow()
     {
@@ -40,7 +42,17 @@ public partial class MainWindow : Window
             };
             ((INotifyCollectionChanged)vm.LogLines).CollectionChanged += (_, _) =>
             {
-                if (LogList.Items.Count > 0) LogList.ScrollIntoView(LogList.Items[LogList.Items.Count - 1]);
+                // This handler can run before the ListBox has processed the same change. Scrolling right away
+                // forces a layout pass on an out-of-date item generator ("ItemsControl is inconsistent with
+                // its items source"), so scroll once the change has been processed. Several lines in a row
+                // need only one scroll.
+                if (_logScrollPending) return;
+                _logScrollPending = true;
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                {
+                    _logScrollPending = false;
+                    if (LogList.Items.Count > 0) LogList.ScrollIntoView(LogList.Items[LogList.Items.Count - 1]);
+                });
             };
         };
     }
