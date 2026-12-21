@@ -16,8 +16,23 @@ public partial class AdBrowserWindow : Window
     {
         InitializeComponent();
         Title = AppInfo.Title("AD browser");
+        DataContextChanged += (_, e) =>
+        {
+            if (e.OldValue is AdBrowserViewModel oldVm)
+            {
+                oldVm.SelectAllRequested -= OnSelectAllRequested;
+                oldVm.ImportSummaryRequested -= ShowImportSummary;
+            }
+            if (e.NewValue is AdBrowserViewModel vm)
+            {
+                vm.SelectAllRequested += OnSelectAllRequested;
+                vm.ImportSummaryRequested += ShowImportSummary;
+            }
+        };
         Closed += (_, _) => (DataContext as AdBrowserViewModel)?.CancelSearch();
     }
+
+    private void OnSelectAllRequested() => ResultGrid.SelectAll();
 
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e) =>
         ((AdBrowserViewModel)DataContext).SetSelected(ResultGrid.SelectedItems.Cast<AdComputer>());
@@ -65,6 +80,83 @@ public partial class AdBrowserWindow : Window
         if (_rightClickedComputer is not { } c) return;
         CopyToClipboard(string.Join("\t",
             c.Name, c.DnsHostName, c.OperatingSystem, c.LastLogon?.ToString("d") ?? "", c.Container, c.Description));
+    }
+
+    private void OnCopyUnmatched(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not AdBrowserViewModel vm || vm.UnmatchedImportedHosts.Count == 0) return;
+        CopyToClipboard(string.Join(Environment.NewLine, vm.UnmatchedImportedHosts));
+        vm.Status = $"Copied {vm.UnmatchedImportedHosts.Count} unmatched server name(s) to clipboard.";
+    }
+
+    private void ShowImportSummary(TxtImportSummary summary)
+    {
+        var text = string.Join(Environment.NewLine, summary.Unmatched);
+        var dlg = new Window
+        {
+            Title = $"TXT import summary — {summary.SourceLabel}",
+            Owner = this,
+            Width = 520,
+            Height = 380,
+            MinWidth = 400,
+            MinHeight = 260,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Icon = Icon,
+        };
+
+        var copiedLabel = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x2E, 0x7D, 0x32)),
+            FontWeight = FontWeights.SemiBold,
+        };
+
+        var copyBtn = new Button { Content = "Copy unmatched list", Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(12, 4, 12, 4) };
+        copyBtn.Click += (_, _) =>
+        {
+            CopyToClipboard(text);
+            copiedLabel.Text = $"Copied {summary.Unmatched.Count} line(s) to clipboard.";
+        };
+
+        var closeBtn = new Button { Content = "Close", IsDefault = true, IsCancel = true, Padding = new Thickness(14, 4, 14, 4) };
+        closeBtn.Click += (_, _) => dlg.Close();
+
+        var footer = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+        buttons.Children.Add(copyBtn);
+        buttons.Children.Add(closeBtn);
+        DockPanel.SetDock(buttons, Dock.Right);
+        footer.Children.Add(buttons);
+        footer.Children.Add(copiedLabel);
+
+        var header = new TextBlock
+        {
+            Text = $"Matched {summary.MatchedCount} of {summary.TotalCount} server(s) in AD (showing {summary.ShownCount}).\n" +
+                   $"The following {summary.Unmatched.Count} entry(ies) could not be matched in AD:",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8),
+        };
+
+        var listBox = new TextBox
+        {
+            Text = text,
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 12,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+
+        var root = new DockPanel { Margin = new Thickness(12) };
+        DockPanel.SetDock(header, Dock.Top);
+        DockPanel.SetDock(footer, Dock.Bottom);
+        root.Children.Add(header);
+        root.Children.Add(footer);
+        root.Children.Add(listBox);
+
+        dlg.Content = root;
+        dlg.ShowDialog();
     }
 
     private static void CopyToClipboard(string text)

@@ -429,6 +429,61 @@ public sealed class RegressionTests : IDisposable
     }
 
     [Fact]
+    public async Task AdBrowser_import_txt_matches_dns_names_case_insensitively()
+    {
+        var dir = new FakeDirectory(
+        [
+            new("SRV01", "srv01.corp.test", "Windows Server 2022", "10.0", "CN=SRV01,OU=Servers,DC=corp,DC=test", DateTime.Now, ""),
+            new("srv02", "SRV02.CORP.TEST", "Windows Server 2019", "10.0", "CN=srv02,OU=Servers,DC=corp,DC=test", DateTime.Now, ""),
+            new("SRV03", "Srv03.Corp.Test", "Windows Server 2025", "10.0", "CN=SRV03,OU=Servers,DC=corp,DC=test", DateTime.Now, ""),
+            new("SRV99", "srv99.corp.test", "Windows Server 2022", "10.0", "CN=SRV99,OU=Servers,DC=corp,DC=test", DateTime.Now, ""),
+        ]);
+        using var services = new AppServices(new AppPaths(_temp.FullName, _temp.FullName), _server, dir, new InstantTimeProvider());
+        using var pw = new System.Security.SecureString();
+        services.SetCredential(new AdminCredential("corp.test", "admin", pw));
+        var main = new MainViewModel(services) { Dialogs = _dialogs };
+        var adVm = new AdBrowserViewModel(services, main);
+        var selectAllFired = false;
+        TxtImportSummary? summaryRaised = null;
+        adVm.SelectAllRequested += () => selectAllFired = true;
+        adVm.ImportSummaryRequested += s => summaryRaised = s;
+
+        await adVm.SearchCommand.ExecuteAsync(null);
+        Assert.Equal(4, adVm.Results.Count);
+
+        var missing = adVm.ImportHostList(
+            ["  \t\uFEFFSRV01.CORP.TEST\u00A0\u200B  ", " \"srv02.corp.test.\"; ", "\t sRv03 \r", "   \t  ", "missing.corp.test"],
+            "servers.txt");
+
+        Assert.True(adVm.HasImportedFilter);
+        Assert.True(adVm.HasUnmatchedImportedHosts);
+        Assert.True(selectAllFired);
+        Assert.NotNull(summaryRaised);
+        Assert.Equal(4, summaryRaised!.TotalCount);
+        Assert.Equal(3, summaryRaised.MatchedCount);
+        Assert.Equal(["missing.corp.test"], summaryRaised.Unmatched);
+        Assert.Equal(["missing.corp.test"], missing);
+        Assert.Equal(["SRV01", "srv02", "SRV03"], adVm.Results.Select(r => r.Name).ToList());
+        Assert.Contains("matched 3/4", adVm.Status);
+        Assert.Contains("missing.corp.test", adVm.Status);
+
+        adVm.ClearTxtFilterCommand.Execute(null);
+        Assert.False(adVm.HasImportedFilter);
+        Assert.False(adVm.HasUnmatchedImportedHosts);
+        Assert.Empty(adVm.UnmatchedImportedHosts);
+        Assert.Equal(4, adVm.Results.Count);
+    }
+
+    private sealed class FakeDirectory(IReadOnlyList<AdComputer> computers) : IServerDirectory
+    {
+        public Task ValidateCredentialAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task<IReadOnlyList<AdComputer>> FindServersAsync(string? searchBase, string? nameFilter, AdDeviceType deviceType, CancellationToken ct) =>
+            Task.FromResult(computers);
+        public Task<IReadOnlyList<string>> FindContainersAsync(AdDeviceType deviceType, IProgress<int>? progress, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<string>>([]);
+    }
+
+    [Fact]
     public void Cache_is_scoped_to_domain_and_user()
     {
         var p = _services.Paths;

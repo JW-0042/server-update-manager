@@ -27,8 +27,22 @@
             <TextBox Text="{Binding NameFilter, UpdateSourceTrigger=PropertyChanged}" Width="160" Margin="0,0,12,0" ToolTip="part of the name or a mask, e.g. sql*" />
             <TextBlock Text="OS:" VerticalAlignment="Center" Margin="0,0,4,0" />
             <TextBox Text="{Binding OsFilter, UpdateSourceTrigger=PropertyChanged}" Width="140" Margin="0,0,12,0" ToolTip="e.g. 2022" />
-            <CheckBox Content="{Binding HideInactiveLabel}" IsChecked="{Binding HideInactive}" VerticalAlignment="Center" />
+            <CheckBox Content="{Binding HideInactiveLabel}" IsChecked="{Binding HideInactive}" VerticalAlignment="Center" Margin="0,0,12,0" />
+            <Button Content="Import TXT…" Command="{Binding ImportTxtCommand}"
+                    ToolTip="Import a .txt file with one server DNS name per line (case-insensitive match against AD)" />
+            <Button Content="Clear TXT" Command="{Binding ClearTxtFilterCommand}"
+                    Visibility="{Binding HasImportedFilter, Converter={StaticResource BoolToVis}}" />
+            <Button Content="Copy unmatched" Click="OnCopyUnmatched"
+                    Visibility="{Binding HasUnmatchedImportedHosts, Converter={StaticResource BoolToVis}}"
+                    ToolTip="Copy all server names from the TXT file that were not found in AD" />
         </WrapPanel>
+
+        <Border DockPanel.Dock="Top" Background="#F5F7FA" BorderBrush="#DCE3EC" BorderThickness="1" CornerRadius="3" Padding="8,5" Margin="0,0,0,8">
+            <TextBlock Foreground="#445" FontSize="11.5" TextWrapping="Wrap">
+                <Run FontWeight="SemiBold" Text="TXT import:" />
+                <Run Text=" Click " /><Run FontWeight="SemiBold" Text="Import TXT…" /><Run Text=" and select a .txt file with one server DNS name (or short name) per line. Names are matched against AD case-insensitively (empty lines ignored; if AD is not loaded yet, it searches AD first). Matched servers are filtered and auto-selected — click " /><Run FontWeight="SemiBold" Text="Add selected" /><Run Text=" or " /><Run FontWeight="SemiBold" Text="New group from selection…" /><Run Text=" to add them, or " /><Run FontWeight="SemiBold" Text="Clear TXT" /><Run Text=" to show all devices again." />
+            </TextBlock>
+        </Border>
 
         <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
