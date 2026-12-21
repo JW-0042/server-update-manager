@@ -146,15 +146,10 @@ internal sealed class DemoServer
             {
                 var local = elapsed - offset;
                 if (local < 0) state = UpdateEvaluationState.WaitInstall;
-                else if (local < u.InstallSeconds * 0.35)
-                {
-                    state = UpdateEvaluationState.Downloading;
-                    percent = (uint)(local / (u.InstallSeconds * 0.35) * 100);
-                }
                 else if (local < u.InstallSeconds)
                 {
-                    state = UpdateEvaluationState.Installing;
-                    percent = (uint)((local - u.InstallSeconds * 0.35) / (u.InstallSeconds * 0.65) * 100);
+                    state = local < u.InstallSeconds * 0.3 ? UpdateEvaluationState.Downloading : UpdateEvaluationState.Installing;
+                    percent = (uint)(local / u.InstallSeconds * 100);
                 }
                 else
                 {
@@ -314,6 +309,7 @@ internal sealed class DemoWorld : IRemoteServerService, IServerDirectory
 
     private static readonly string[] OtherHosts =
     [
+        "app01.corp.example.com",
         "sql01.corp.example.com", "sql02.corp.example.com", "sql03.corp.example.com",
         "fs01.corp.example.com", "prn01.corp.example.com",
         "dc01.corp.example.com", "dc02.corp.example.com",
@@ -322,9 +318,10 @@ internal sealed class DemoWorld : IRemoteServerService, IServerDirectory
     public static List<ServerGroup> Groups() =>
     [
         new() { Name = "Web farm (IIS)", Servers = WebHosts.ToList() },
-        new() { Name = "SQL servers", Servers = OtherHosts[..3].ToList() },
-        new() { Name = "File & print", Servers = OtherHosts[3..5].ToList() },
-        new() { Name = "Domain controllers – one by one", Servers = OtherHosts[5..].ToList() },
+        new() { Name = "Application servers", Servers = ["app01.corp.example.com"] },
+        new() { Name = "SQL servers", Servers = OtherHosts[1..4].ToList() },
+        new() { Name = "File & print", Servers = OtherHosts[4..6].ToList() },
+        new() { Name = "Domain controllers – one by one", Servers = OtherHosts[6..].ToList() },
     ];
 
     public DemoServer this[string host] => _servers[host];

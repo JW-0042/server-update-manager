@@ -124,7 +124,7 @@ internal sealed class Script(string outDir)
         // ---- 2. Main window after Check status ----
         Shots.Step("2. Main window after Check status");
         var vm = new MainViewModel(services);
-        var main = new MainWindow { DataContext = vm, WindowStartupLocation = WindowStartupLocation.Manual, Left = 0, Top = 0, Width = 1880, Height = 900 };
+        var main = new MainWindow { DataContext = vm, WindowStartupLocation = WindowStartupLocation.Manual, Left = 0, Top = 0, Width = 1910, Height = 640 };
         vm.Dialogs = new DemoDialogs();
         DeferLogAutoScroll(main, vm);
         Shots.PrepareLarge(main);
@@ -146,12 +146,12 @@ internal sealed class Script(string outDir)
         Select(grid, web02, web06);
         await Shots.Settle(200);
         var install = vm.InstallCommand.ExecuteAsync(null);
-        await Shots.WaitUntil(() => web02.Progress >= 20 && web06.Progress >= 10, TimeSpan.FromSeconds(60));
+        await Shots.WaitUntil(() => web02.Progress >= 15 && web06.Progress >= 5, TimeSpan.FromSeconds(60));
         grid.SelectedItems.Clear();
         foreach (var h in new[] { "web01", "web03", "web04", "web05" })
-            _world[$"{h}.corp.example.com"].LatencyMs = 2500;
+            _world[$"{h}.corp.example.com"].LatencyMs = 4000;
         var scan = vm.ScanCommand.ExecuteAsync(null);
-        await Shots.WaitUntil(() => web02.Progress >= 45, TimeSpan.FromSeconds(60));
+        await Shots.WaitUntil(() => web02.Progress >= 40, TimeSpan.FromSeconds(60));
         await Shots.Save(main, Path.Combine(outDir, "03-install-in-progress.png"));
 
         // ---- 4. Server details of a server that is installing ----
@@ -205,7 +205,7 @@ internal sealed class Script(string outDir)
         // ---- 9. AD browser ----
         Shots.Step("9. AD browser");
         var adVm = new AdBrowserViewModel(services, vm);
-        var ad = new AdBrowserWindow { DataContext = adVm, WindowStartupLocation = WindowStartupLocation.Manual, Left = 30, Top = 30, Width = 1250, Height = 640 };
+        var ad = new AdBrowserWindow { DataContext = adVm, WindowStartupLocation = WindowStartupLocation.Manual, Left = 30, Top = 30, Width = 1480, Height = 640 };
         Shots.PrepareLarge(ad);
         ad.Show();
         await adVm.LoadOusCommand.ExecuteAsync(null);
@@ -213,7 +213,8 @@ internal sealed class Script(string outDir)
         adVm.HideInactive = true;
         await Shots.Settle();
         var results = (DataGrid)ad.FindName("ResultGrid");
-        foreach (var c in adVm.Results.Where(c => c.Name.StartsWith("APP")))
+        adVm.TargetGroup = vm.Groups.First(g => g.Name.StartsWith("Application"));
+        foreach (var c in adVm.Results.Where(c => c.Name is "APP02" or "APP03"))
             results.SelectedItems.Add(c);
         results.Focus();
         await Shots.Settle();
