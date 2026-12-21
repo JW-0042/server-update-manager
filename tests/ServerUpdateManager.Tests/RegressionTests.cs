@@ -510,29 +510,70 @@ public sealed class RegressionTests : IDisposable
     }
 
     [Fact]
-    public void Sccm_title_matching_uses_article_then_kb_in_title_and_prefers_installed_rows()
+    public void Update_titles_match_qfe_hotfixes_from_windows_update_history()
     {
-        var candidates = new List<CimServerConnection.UpdateTitleCandidate>
+        // Real Windows Server 2019 data: QFE reports the SSU+LCU package KB (a few numbers off the published LCU)
+        // and the .NET sub-KB, while Windows Update history names the LCU and the .NET rollup.
+        static DateTime D(int m, int d, int h = 12) => new(2026, m, d, h, 0, 0);
+        InstalledUpdateInfo[] qfe =
+        [
+            new("KB5137289", "Update", D(12, 16, 0)),
+            new("KB5143582", "Security Update", D(12, 16, 0)),
+            new("KB5134639", "Security Update", D(12, 11, 0)),
+            new("KB5131084", "Security Update", D(11, 21, 0)),
+            new("KB5126650", "Security Update", D(10, 24, 0)),
+            new("KB5104020", "Security Update", D(7, 25, 0)),
+            new("KB5094143", "Security Update", D(6, 19, 0)),
+            new("KB5082118", "Security Update", D(4, 24, 0)),
+        ];
+        const string Lcu12Oob = "2026-12 Cumulative Update for Windows Server 2019 for x64-based Systems (KB5143582)";
+        const string Lcu12 = "2026-12 Cumulative Update for Windows Server 2019 for x64-based Systems (KB5134640)";
+        const string Net12 = "2026-12 Cumulative Update for .NET Framework 3.5, 4.7.2 and 4.8 for Windows Server 2019 for x64 (KB5139772)";
+        const string Lcu11 = "2026-11 Cumulative Update for Windows Server 2019 for x64-based Systems (KB5131085)";
+        const string Lcu10 = "2026-10 Cumulative Update for Windows Server 2019 for x64-based Systems (KB5126651)";
+        const string Lcu06 = "2026-06 Cumulative Update for Windows Server 2019 for x64-based Systems (KB5094123)";
+        const string Lcu04 = "2026-04 Cumulative Update for Windows Server 2019 for x64-based Systems (KB5082123)";
+        var history = new[]
         {
-            // Same article, superseded/other-product row that is not installed must lose to the installed one.
-            new("5143584", "2026-12 Cumulative Update for Windows 11 (KB5143584)", "Missing", 0),
-            new("5143584", "2026-12 Cumulative Update for Windows Server 2022 (KB5143584)", "Installed", 0),
-            // .NET rollup whose sub-KBs are what QFE reports.
-            new("5137300", "2026-12 Cumulative Update for .NET Framework 3.5 and 4.8.1 (KB5137287, KB5137291)", "Installed", 0),
-            // ClientSDK row with "KB" prefixed ArticleID.
-            new("KB5140001", "2026-12 Servicing Stack Update (KB5140001)", "", 1),
-            new("5137287", "", "Installed", 0), // empty title is ignored
-            new("51372870", "Prefix collision (KB51372870)", "Installed", 0),
-        };
+            (Lcu12Oob, D(12, 16, 17)), (Lcu12, D(12, 11, 15)), (Net12, D(12, 11, 15)),
+            ("Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.441.1.0)", D(12, 15)),
+            (Lcu11, D(11, 21, 1)),
+            ("2026-10 Cumulative Update for .NET Framework 3.5, 4.7.2 and 4.8 for Windows Server 2019 for x64 (KB5128923)", D(10, 24, 1)),
+            (Lcu10, D(10, 24, 1)),
+            ("2026-07 Cumulative Update for Windows Server 2019 for x64-based Systems (KB5099538)", D(7, 25, 3)),
+            ("2026-07 Cumulative Update for .NET Framework 3.5, 4.7.2 and 4.8 for Windows Server 2019 for x64 (KB5102201)", D(7, 25, 3)),
+            ("2026-05 Cumulative Update for .NET Framework 3.5, 4.7.2 and 4.8 for Windows Server 2019 for x64 (KB5088864)", D(6, 19, 19)),
+            (Lcu06, D(6, 19, 19)),
+            (Lcu04, D(4, 24, 19)),
+            ("2026-04 Cumulative Update for .NET Framework 3.5, 4.7.2 and 4.8 for Windows Server 2019 for x64 (KB5084066)", D(4, 24, 19)),
+            (Lcu12, D(12, 11, 16)), // logged twice
+        }.Select(h => UpdateTitleCandidate.Create(null, h.Item1, UpdateTitleSource.WindowsUpdateHistory, installedAt: h.Item2));
 
-        var map = CimServerConnection.MatchUpdateTitles(
-            ["KB5143584", "5137287", "KB5137291", "KB5140001", "KB5137287", "KB9999999"], candidates);
+        var map = UpdateTitleMatcher.Match(qfe, history);
 
+        Assert.Equal(Net12, map["KB5137289"]);
+        Assert.Equal(Lcu12Oob, map["KB5143582"]);
+        Assert.Equal(Lcu12, map["KB5134639"]);
+        Assert.Equal(Lcu11, map["KB5131084"]);
+        Assert.Equal(Lcu10, map["KB5126650"]);
+        Assert.False(map.ContainsKey("KB5104020")); // two same-day candidates, KB not close to either: ambiguous
+        Assert.Equal(Lcu06, map["KB5094143"]);
+        Assert.Equal(Lcu04, map["KB5082118"]);
+    }
+
+    [Fact]
+    public void Update_titles_prefer_installed_sccm_rows_for_exact_kb()
+    {
+        InstalledUpdateInfo[] qfe = [new("KB5143584", "Security Update", new DateTime(2026, 12, 10)), new("KB5140001", "Update", null)];
+        var map = UpdateTitleMatcher.Match(qfe,
+        [
+            UpdateTitleCandidate.Create("5143584", "2026-12 Cumulative Update for Windows 11 (KB5143584)", UpdateTitleSource.SccmUpdatesStore, installed: false),
+            UpdateTitleCandidate.Create("5143584", "2026-12 Cumulative Update for Windows Server 2022 (KB5143584)", UpdateTitleSource.SccmUpdatesStore),
+            UpdateTitleCandidate.Create("KB5140001", "2026-12 Servicing Stack Update", UpdateTitleSource.SccmClientSdk),
+            UpdateTitleCandidate.Create("51400010", "Prefix collision (KB51400010)", UpdateTitleSource.SccmUpdatesStore),
+        ]);
         Assert.Equal("2026-12 Cumulative Update for Windows Server 2022 (KB5143584)", map["KB5143584"]);
-        Assert.Equal("2026-12 Cumulative Update for .NET Framework 3.5 and 4.8.1 (KB5137287, KB5137291)", map["KB5137287"]);
-        Assert.Equal("2026-12 Cumulative Update for .NET Framework 3.5 and 4.8.1 (KB5137287, KB5137291)", map["KB5137291"]);
-        Assert.Equal("2026-12 Servicing Stack Update (KB5140001)", map["KB5140001"]);
-        Assert.False(map.ContainsKey("KB9999999"));
+        Assert.Equal("2026-12 Servicing Stack Update", map["KB5140001"]);
     }
 
     [Fact]

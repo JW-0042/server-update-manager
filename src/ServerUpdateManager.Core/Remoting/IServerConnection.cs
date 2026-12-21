@@ -35,8 +35,11 @@ public interface IServerConnection : IDisposable
     /// <summary>Most recently installed Windows updates (Win32_QuickFixEngineering), newest first.</summary>
     Task<IReadOnlyList<InstalledUpdateInfo>> GetRecentInstalledUpdatesAsync(int count, CancellationToken ct);
 
-    /// <summary>Looks up full SCCM update titles by KB/HotFix ID (e.g. "KB5143584" -> full Software Center title).</summary>
-    Task<IReadOnlyDictionary<string, string>> GetUpdateTitlesByKbAsync(IReadOnlyCollection<string> hotFixIds, CancellationToken ct) =>
+    /// <summary>
+    /// Full update titles for QFE hotfixes (Windows Update install history and SCCM), keyed by HotFixId
+    /// (e.g. "KB5143584" -> "2026-12 Cumulative Update for Windows Server 2019 ... (KB5143584)").
+    /// </summary>
+    Task<IReadOnlyDictionary<string, string>> GetUpdateTitlesByKbAsync(IReadOnlyList<InstalledUpdateInfo> hotFixes, CancellationToken ct) =>
         Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
 
     /// <summary>File version of .NET Framework 4.x System.Web.dll, or null if not present/readable.</summary>

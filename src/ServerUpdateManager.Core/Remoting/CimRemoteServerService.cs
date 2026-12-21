@@ -376,19 +376,14 @@ internal sealed class CimServerConnection : IServerConnection
         }, ct);
 
     public Task<IReadOnlyDictionary<string, string>> GetUpdateTitlesByKbAsync(
-        IReadOnlyCollection<string> hotFixIds, CancellationToken ct) =>
+        IReadOnlyList<InstalledUpdateInfo> hotFixes, CancellationToken ct) =>
         Run<IReadOnlyDictionary<string, string>>(() =>
         {
-            var articles = hotFixIds
-                .Select(ExtractArticleId)
-                .Where(a => a.Length > 0)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            if (articles.Count == 0) return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (hotFixes.Count == 0) return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
             var lookupTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 15, 45));
             var candidates = new List<UpdateTitleCandidate>();
-            void Collect(string ns, string wql, string articleProp, string titleProp, string? statusProp, int source)
+            void Collect(string ns, string wql, Func<CimInstance, UpdateTitleCandidate?> map)
             {
                 try
                 {
@@ -396,87 +391,43 @@ internal sealed class CimServerConnection : IServerConnection
                     try
                     {
                         foreach (var row in rows)
-                            candidates.Add(new UpdateTitleCandidate(
-                                Cim.Str(row, articleProp),
-                                Cim.Str(row, titleProp),
-                                statusProp is null ? "" : Cim.Str(row, statusProp),
-                                source));
+                            if (map(row) is { } c) candidates.Add(c);
                     }
                     finally { rows.ForEach(i => i.Dispose()); }
                 }
                 catch (CimException) when (!ct.IsCancellationRequested)
                 {
-                    // Optional title enrichment must never fail a scan.
+                    // Optional title enrichment must never fail a scan (missing namespace, timeout, envelope size, ...).
                 }
             }
 
-            // Read the whole (small, 3-column) scan store once and match locally: an exact Article match misses
-            // updates whose QFE KB only appears in the catalog title (e.g. bundled .NET/SSU KBs), and a WQL
-            // "Article = 'x' OR ..." filter forces the same full repository walk anyway.
+            // Windows Update install history (System log, WindowsUpdateClient event 19 "Installation Successful").
+            // SCCM installs through the Windows Update Agent too, so this covers SCCM- and WU-installed updates and
+            // still has entries after the SCCM client purged its stores. Only look a little past the oldest hotfix.
+            var oldest = hotFixes.Select(h => h.InstalledOn).Where(d => d is not null).DefaultIfEmpty(null).Min();
+            var since = (oldest ?? DateTime.Now.AddDays(-120)).Date.AddDays(-10).ToUniversalTime();
+            Collect(Cimv2,
+                "SELECT TimeGenerated, InsertionStrings FROM Win32_NTLogEvent WHERE Logfile = 'System' " +
+                "AND SourceName = 'Microsoft-Windows-WindowsUpdateClient' AND EventCode = 19 " +
+                $"AND TimeGenerated >= '{since:yyyyMMddHHmmss}.000000+000'",
+                row =>
+                {
+                    var strings = row.CimInstanceProperties["InsertionStrings"]?.Value as string[];
+                    var title = strings is { Length: > 0 } ? strings[0] : "";
+                    return string.IsNullOrWhiteSpace(title) ? null
+                        : UpdateTitleCandidate.Create(null, title, UpdateTitleSource.WindowsUpdateHistory,
+                            installedAt: Cim.Date(row, "TimeGenerated"));
+                });
+            // SCCM scan store and deployed updates: exact KB titles as Software Center shows them.
             Collect(@"root\ccm\SoftwareUpdates\UpdatesStore", "SELECT Article, Title, Status FROM CCM_UpdateStatus",
-                "Article", "Title", "Status", 0);
-            // ClientSDK holds deployed updates in every compliance state (not only the missing ones).
+                row => UpdateTitleCandidate.Create(Cim.Str(row, "Article"), Cim.Str(row, "Title"), UpdateTitleSource.SccmUpdatesStore,
+                    installed: string.Equals(Cim.Str(row, "Status"), "Installed", StringComparison.OrdinalIgnoreCase)));
             Collect(ClientSdk, "SELECT ArticleID, Name FROM CCM_SoftwareUpdate",
-                "ArticleID", "Name", null, 1);
-            return MatchUpdateTitles(articles, candidates);
+                row => UpdateTitleCandidate.Create(Cim.Str(row, "ArticleID"), Cim.Str(row, "Name"), UpdateTitleSource.SccmClientSdk));
+            return UpdateTitleMatcher.Match(hotFixes, candidates);
         }, ct);
 
-    internal sealed record UpdateTitleCandidate(string Article, string Title, string Status, int Source);
-
-    /// <summary>
-    /// Maps each KB article to the best SCCM title: exact Article match first, then a title that names "KBnnnnnnn";
-    /// rows with Status "Installed" win over other states, then the UpdatesStore over ClientSDK. Keys are "KB" + article.
-    /// </summary>
-    internal static Dictionary<string, string> MatchUpdateTitles(
-        IReadOnlyCollection<string> articles, IEnumerable<UpdateTitleCandidate> candidates)
-    {
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var rows = candidates
-            .Select(c => (Article: ExtractArticleId(c.Article), Title: (c.Title ?? "").Trim(), c.Status, c.Source))
-            .Where(c => c.Title.Length > 0)
-            .OrderBy(c => string.Equals(c.Status, "Installed", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-            .ThenBy(c => c.Source)
-            .ToList();
-
-        foreach (var art in articles.Select(ExtractArticleId).Where(a => a.Length > 0))
-        {
-            var key = "KB" + art;
-            if (result.ContainsKey(key)) continue;
-            var exact = rows.FirstOrDefault(r => string.Equals(r.Article, art, StringComparison.OrdinalIgnoreCase));
-            if (exact.Title is { Length: > 0 })
-            {
-                result[key] = exact.Title;
-                continue;
-            }
-            var named = rows.FirstOrDefault(r => TitleNamesKb(r.Title, art));
-            if (named.Title is { Length: > 0 })
-                result[key] = named.Title;
-        }
-        return result;
-    }
-
-    private static bool TitleNamesKb(string title, string article)
-    {
-        var token = "KB" + article;
-        for (var i = title.IndexOf(token, StringComparison.OrdinalIgnoreCase); i >= 0;
-             i = title.IndexOf(token, i + 1, StringComparison.OrdinalIgnoreCase))
-        {
-            var end = i + token.Length;
-            var beforeOk = i == 0 || !char.IsAsciiLetterOrDigit(title[i - 1]);
-            var afterOk = end == title.Length || !char.IsAsciiDigit(title[end]);
-            if (beforeOk && afterOk) return true;
-        }
-        return false;
-    }
-
-    internal static string ExtractArticleId(string? hotFixId)
-    {
-        if (string.IsNullOrWhiteSpace(hotFixId)) return "";
-        var trimmed = hotFixId.Trim();
-        if (trimmed.StartsWith("KB", StringComparison.OrdinalIgnoreCase))
-            trimmed = trimmed[2..];
-        return trimmed.All(char.IsAsciiLetterOrDigit) ? trimmed : "";
-    }
+    internal static string ExtractArticleId(string? hotFixId) => UpdateTitleMatcher.ExtractArticleId(hotFixId);
 
     public Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct) => Run(() =>
     {
