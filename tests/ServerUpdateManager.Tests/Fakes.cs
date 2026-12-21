@@ -54,6 +54,7 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
     public bool IisQueried { get; private set; }
     public RebootStatus Reboot { get; set; } = RebootStatus.NotPending;
     public IReadOnlyList<InstalledUpdateInfo> InstalledUpdates { get; set; } = [];
+    public Dictionary<string, string> UpdateTitlesByKb { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int? OsUbr { get; set; }
     public DateTime? ServerLocalTime { get; set; }
     public string? ServerTimeZone { get; set; }
@@ -115,6 +116,9 @@ internal sealed class FakeServer : IRemoteServerService, IServerConnection
         return Task.FromResult<IReadOnlyList<InstalledUpdateInfo>>(
             (count > 0 ? ordered.Take(count) : ordered).ToList());
     }
+
+    public Task<IReadOnlyDictionary<string, string>> GetUpdateTitlesByKbAsync(IReadOnlyCollection<string> hotFixIds, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyDictionary<string, string>>(UpdateTitlesByKb);
 
     public Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct)
     {

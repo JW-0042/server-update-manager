@@ -14,8 +14,15 @@
         <TextBlock Text="Password" />
         <PasswordBox x:Name="PasswordBox" Margin="0,2,0,8" />
 
-        <CheckBox x:Name="HttpsBox" Content="Try WinRM over HTTPS (5986) first" Margin="0,4,0,2" />
-        <CheckBox x:Name="FallbackBox" Content="If HTTPS fails, use HTTP (5985)" Margin="0,2,0,12" />
+        <CheckBox x:Name="HttpsBox" Content="Try WinRM over HTTPS first" Margin="0,4,0,2" />
+        <CheckBox x:Name="FallbackBox" Content="If HTTPS fails, fall back to HTTP" Margin="0,2,0,6" />
+
+        <StackPanel Orientation="Horizontal" Margin="0,2,0,12">
+            <TextBlock Text="HTTPS port:" VerticalAlignment="Center" Margin="0,0,6,0" />
+            <TextBox x:Name="HttpsPortBox" Width="64" Margin="0,0,16,0" ToolTip="WinRM HTTPS port (default 5986)" />
+            <TextBlock Text="HTTP port:" VerticalAlignment="Center" Margin="0,0,6,0" />
+            <TextBox x:Name="HttpPortBox" Width="64" ToolTip="WinRM HTTP port (default 5985)" />
+        </StackPanel>
 
         <TextBlock x:Name="ErrorText" Foreground="Firebrick" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed" />
 

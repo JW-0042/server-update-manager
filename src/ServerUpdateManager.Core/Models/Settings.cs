@@ -36,11 +36,17 @@ public sealed class AppSettings
     public string UserName { get; set; } = "";
     public string SearchBase { get; set; } = "";
 
-    /// <summary>Try WinRM over HTTPS (5986) first.</summary>
+    /// <summary>Try WinRM over HTTPS first.</summary>
     public bool PreferHttps { get; set; } = true;
 
-    /// <summary>If HTTPS is not reachable, use HTTP (5985). Kerberos still encrypts the payload.</summary>
+    /// <summary>If HTTPS is not reachable, use HTTP. Kerberos still encrypts the payload.</summary>
     public bool AllowHttpFallback { get; set; } = true;
+
+    public int WinRmHttpsPort { get; set; } = 5986;
+    public int WinRmHttpPort { get; set; } = 5985;
+
+    public static uint NormalizePort(int port, uint fallback) =>
+        port is >= 1 and <= 65535 ? (uint)port : fallback;
 
     public int MaxParallel { get; set; } = 10;
     public int ConnectTimeoutSeconds { get; set; } = 30;

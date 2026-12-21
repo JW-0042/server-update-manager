@@ -89,7 +89,9 @@ public sealed class CimRemoteServerService : IRemoteServerService
         using var options = new WSManSessionOptions
         {
             UseSsl = transport == WinRmTransport.Https,
-            DestinationPort = transport == WinRmTransport.Https ? 5986u : 5985u,
+            DestinationPort = transport == WinRmTransport.Https
+                ? AppSettings.NormalizePort(settings.WinRmHttpsPort, 5986u)
+                : AppSettings.NormalizePort(settings.WinRmHttpPort, 5985u),
             Timeout = TimeSpan.FromSeconds(Math.Max(1, settings.ConnectTimeoutSeconds)),
         };
         options.AddDestinationCredentials(new CimCredential(
@@ -373,6 +375,59 @@ internal sealed class CimServerConnection : IServerConnection
             finally { list.ForEach(i => i.Dispose()); }
         }, ct);
 
+    public Task<IReadOnlyDictionary<string, string>> GetUpdateTitlesByKbAsync(
+        IReadOnlyCollection<string> hotFixIds, CancellationToken ct) =>
+        Run<IReadOnlyDictionary<string, string>>(() =>
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var articles = hotFixIds
+                .Select(ExtractArticleId)
+                .Where(a => a.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (articles.Count == 0) return result;
+
+            var lookupTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 10, 20));
+            void Lookup(string ns, string className, string articleProp, string titleProp, IReadOnlyList<string> missing)
+            {
+                if (missing.Count == 0) return;
+                var where = string.Join(" OR ", missing.Select(a => $"{articleProp} = '{a}'"));
+                try
+                {
+                    var rows = Query(ns, $"SELECT {articleProp}, {titleProp} FROM {className} WHERE {where}", ct, lookupTimeout);
+                    try
+                    {
+                        foreach (var row in rows)
+                        {
+                            var art = ExtractArticleId(Cim.Str(row, articleProp));
+                            var title = Cim.Str(row, titleProp).Trim();
+                            if (art.Length > 0 && title.Length > 0)
+                                result.TryAdd("KB" + art, title);
+                        }
+                    }
+                    finally { rows.ForEach(i => i.Dispose()); }
+                }
+                catch (CimException) when (!ct.IsCancellationRequested)
+                {
+                    // Optional title enrichment must never fail a scan.
+                }
+            }
+
+            Lookup(@"root\ccm\SoftwareUpdates\UpdatesStore", "CCM_UpdateStatus", "Article", "Title", articles);
+            var remaining = articles.Where(a => !result.ContainsKey("KB" + a)).ToList();
+            Lookup(ClientSdk, "CCM_SoftwareUpdate", "ArticleID", "Name", remaining);
+            return result;
+        }, ct);
+
+    internal static string ExtractArticleId(string? hotFixId)
+    {
+        if (string.IsNullOrWhiteSpace(hotFixId)) return "";
+        var trimmed = hotFixId.Trim();
+        if (trimmed.StartsWith("KB", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[2..];
+        return trimmed.All(char.IsAsciiLetterOrDigit) ? trimmed : "";
+    }
+
     public Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct) => Run(() =>
     {
         var wanted = new HashSet<string>(updateIds, StringComparer.OrdinalIgnoreCase);
@@ -430,10 +485,7 @@ internal sealed class CimServerConnection : IServerConnection
         DateTime? deadline = null;
         try
         {
-            using var emptyArgs = new CimMethodParametersCollection();
-            using var opts = Options(ct);
-            using var r = _session.InvokeMethod(ClientSdk, "CCM_ClientUtilities", "DetermineIfRebootPending",
-                emptyArgs, opts);
+            using var r = InvokeDetermineIfRebootPending(ct);
             if (r.ReturnValue?.Value is not null)
             {
                 var rv = Cim.ToUInt(r.ReturnValue.Value);
@@ -443,8 +495,7 @@ internal sealed class CimServerConnection : IServerConnection
             ccmHard = Cim.ToBool(r.OutParameters["IsHardRebootPending"]?.Value);
             deadline = Cim.ToDate(r.OutParameters["RebootDeadline"]?.Value);
         }
-        catch (CimException ex) when (ex.NativeErrorCode is NativeErrorCode.InvalidNamespace or NativeErrorCode.InvalidClass or NativeErrorCode.NotFound
-            || (!ct.IsCancellationRequested && CimErrors.IsEnvelopeSizeError(ex)))
+        catch (CimException ex) when (ex.NativeErrorCode is NativeErrorCode.InvalidNamespace or NativeErrorCode.InvalidClass or NativeErrorCode.NotFound)
         {
             // No ConfigMgr client: fall through to the Windows checks.
         }
@@ -454,6 +505,23 @@ internal sealed class CimServerConnection : IServerConnection
         var pfro = RegistryMultiStringHasValue(@"SYSTEM\CurrentControlSet\Control\Session Manager", "PendingFileRenameOperations", ct);
         return new RebootStatus(ccmPending, ccmHard, deadline, cbs, wu, pfro);
     }, ct);
+
+    private CimMethodResult InvokeDetermineIfRebootPending(CancellationToken ct)
+    {
+        try
+        {
+            using var emptyArgs = new CimMethodParametersCollection();
+            using var opts = Options(ct);
+            return _session.InvokeMethod(ClientSdk, "CCM_ClientUtilities", "DetermineIfRebootPending", emptyArgs, opts);
+        }
+        catch (CimException ex) when (!ct.IsCancellationRequested && CimErrors.IsOperationTimeoutError(ex))
+        {
+            using var emptyArgs = new CimMethodParametersCollection();
+            var retryTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 10, 30));
+            using var opts = Options(ct, retryTimeout);
+            return _session.InvokeMethod(ClientSdk, "CCM_ClientUtilities", "DetermineIfRebootPending", emptyArgs, opts);
+        }
+    }
 
     private bool RegistryKeyExists(string key, CancellationToken ct)
     {

@@ -43,7 +43,7 @@ public sealed partial class MainViewModel : ObservableObject
         _checkNemesIis = services.Settings.CheckNemesIis;
         _checkCve2026105519 = services.Settings.CheckCve2026105519;
         _showGroups = services.Settings.ShowGroups;
-        services.Log.LineWritten += line => Application.Current?.Dispatcher.BeginInvoke(() =>
+        services.Log.LineWritten += line => PostUi(() =>
         {
             LogLines.Add(line);
             while (LogLines.Count > 2000) LogLines.RemoveAt(0);
@@ -263,6 +263,7 @@ public sealed partial class MainViewModel : ObservableObject
             .OrderBy(h => h, StringComparer.OrdinalIgnoreCase);
         Servers.Clear();
         foreach (var h in hosts) Servers.Add(Row(h));
+        _selectedServers.RemoveAll(r => !Servers.Contains(r));
         NotifyJobStateChanged();
         RenameGroupCommand.NotifyCanExecuteChanged();
         DeleteGroupCommand.NotifyCanExecuteChanged();

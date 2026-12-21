@@ -493,6 +493,47 @@ public sealed class RegressionTests : IDisposable
     }
 
     [Fact]
+    public void Custom_winrm_ports_normalize_and_persist()
+    {
+        Assert.Equal(5986u, AppSettings.NormalizePort(0, 5986u));
+        Assert.Equal(5985u, AppSettings.NormalizePort(70000, 5985u));
+        Assert.Equal(443u, AppSettings.NormalizePort(443, 5986u));
+        Assert.Equal(8085u, AppSettings.NormalizePort(8085, 5985u));
+
+        _services.Settings.WinRmHttpsPort = 6986;
+        _services.Settings.WinRmHttpPort = 6985;
+        _services.SaveSettings();
+
+        using var reloaded = new AppServices(new AppPaths(_temp.FullName, _temp.FullName), _server, time: new InstantTimeProvider());
+        Assert.Equal(6986, reloaded.Settings.WinRmHttpsPort);
+        Assert.Equal(6985, reloaded.Settings.WinRmHttpPort);
+    }
+
+    [Fact]
+    public async Task Scan_enriches_recent_installed_updates_with_extended_sccm_titles()
+    {
+        Assert.Equal("5143584", CimServerConnection.ExtractArticleId("KB5143584"));
+        Assert.Equal("5137287", CimServerConnection.ExtractArticleId("kb5137287"));
+        Assert.Equal("", CimServerConnection.ExtractArticleId("KB5143584' OR '1'='1"));
+
+        _server.InstalledUpdates =
+        [
+            new("KB5143584", "Security Update", new DateTime(2026, 12, 10)),
+            new("KB5137287", "Security Update", new DateTime(2026, 12, 8)),
+            new("KB9999999", "Update", new DateTime(2026, 11, 1)),
+        ];
+        _server.UpdateTitlesByKb["KB5143584"] = "2026-12 Cumulative Update for Windows Server 2022 (KB5143584)";
+        _server.UpdateTitlesByKb["KB5137287"] = "2026-12 Cumulative Update for .NET Framework 3.5 and 4.8 (KB5137287)";
+
+        var status = await _services.Operations.ScanAsync(_server.Host, default);
+
+        Assert.Equal(3, status.RecentInstalledUpdates!.Count);
+        Assert.Equal("2026-12 Cumulative Update for Windows Server 2022 (KB5143584)", status.RecentInstalledUpdates[0].DisplayTitle);
+        Assert.Equal("2026-12 Cumulative Update for .NET Framework 3.5 and 4.8 (KB5137287)", status.RecentInstalledUpdates[1].DisplayTitle);
+        Assert.Equal("Update", status.RecentInstalledUpdates[2].DisplayTitle); // fallback to QFE Description
+    }
+
+    [Fact]
     public void Cache_is_scoped_to_domain_and_user()
     {
         var p = _services.Paths;

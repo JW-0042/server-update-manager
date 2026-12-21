@@ -62,7 +62,8 @@
             <DataGrid Grid.Row="3" ItemsSource="{Binding RecentInstalledUpdates}">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="KB" Binding="{Binding HotFixId}" Width="Auto" />
-                    <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="*" />
+                    <DataGridTextColumn Header="Name" Binding="{Binding DisplayTitle}" Width="*" MinWidth="220" />
+                    <DataGridTextColumn Header="Type" Binding="{Binding Description}" Width="Auto" />
                     <DataGridTextColumn Header="Installed on" Binding="{Binding InstalledOn, StringFormat=d}" Width="Auto" />
                 </DataGrid.Columns>
             </DataGrid>

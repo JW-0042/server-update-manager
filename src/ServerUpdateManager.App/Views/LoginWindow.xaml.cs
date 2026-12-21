@@ -19,6 +19,8 @@ public partial class LoginWindow : Window
         UserBox.Text = s.UserName;
         HttpsBox.IsChecked = s.PreferHttps;
         FallbackBox.IsChecked = s.AllowHttpFallback;
+        HttpsPortBox.Text = AppSettings.NormalizePort(s.WinRmHttpsPort, 5986u).ToString();
+        HttpPortBox.Text = AppSettings.NormalizePort(s.WinRmHttpPort, 5985u).ToString();
         Loaded += (_, _) => (string.IsNullOrEmpty(UserBox.Text) ? (UIElement)UserBox : PasswordBox).Focus();
         Closed += (_, _) =>
         {
@@ -42,6 +44,13 @@ public partial class LoginWindow : Window
             return;
         }
 
+        if (!int.TryParse(HttpsPortBox.Text.Trim(), out var httpsPort) || httpsPort is < 1 or > 65535
+            || !int.TryParse(HttpPortBox.Text.Trim(), out var httpPort) || httpPort is < 1 or > 65535)
+        {
+            ShowError("WinRM HTTPS and HTTP ports must be numbers between 1 and 65535.");
+            return;
+        }
+
         LoginButton.IsEnabled = false;
         ErrorText.Visibility = Visibility.Collapsed;
         using var cts = new CancellationTokenSource();
@@ -60,6 +69,8 @@ public partial class LoginWindow : Window
             s.UserName = user;
             s.PreferHttps = HttpsBox.IsChecked == true;
             s.AllowHttpFallback = FallbackBox.IsChecked == true;
+            s.WinRmHttpsPort = httpsPort;
+            s.WinRmHttpPort = httpPort;
             _services.SaveSettings();
             _services.Log.Write(_services.OperatorName, "-", "Sign-in", "OK");
 

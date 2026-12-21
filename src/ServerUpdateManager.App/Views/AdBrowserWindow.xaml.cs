@@ -91,6 +91,7 @@ public partial class AdBrowserWindow : Window
 
     private void ShowImportSummary(TxtImportSummary summary)
     {
+        if (!IsLoaded || !IsVisible) return;
         var text = string.Join(Environment.NewLine, summary.Unmatched);
         var dlg = new Window
         {

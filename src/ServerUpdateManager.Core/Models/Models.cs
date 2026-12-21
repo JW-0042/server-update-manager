@@ -157,8 +157,15 @@ public sealed record OperatingSystemInfo(
     DateTime? LocalDateTime = null,
     string? TimeZone = null);
 
-/// <summary>An installed Windows hotfix/update from Win32_QuickFixEngineering.</summary>
-public sealed record InstalledUpdateInfo(string HotFixId, string Description, DateTime? InstalledOn);
+/// <summary>An installed Windows hotfix/update from Win32_QuickFixEngineering, optionally enriched with its full SCCM title.</summary>
+public sealed record InstalledUpdateInfo(
+    string HotFixId,
+    string Description,
+    DateTime? InstalledOn,
+    string? Title = null)
+{
+    public string DisplayTitle => string.IsNullOrWhiteSpace(Title) ? Description : Title;
+}
 
 /// <summary>Device filter for Active Directory search.</summary>
 public enum AdDeviceType

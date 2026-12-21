@@ -64,6 +64,23 @@ public sealed class ServerOperations
         var checkAnyCve = settings.CheckIis2Bleed || settings.CheckNemesIis || settings.CheckCve2026105519;
         var allInstalled = await c.GetRecentInstalledUpdatesAsync(checkAnyCve ? 0 : 5, ct).ConfigureAwait(false);
         var recentInstalled = allInstalled.Take(5).ToList();
+        if (ccm is not null && recentInstalled.Count > 0)
+        {
+            try
+            {
+                var titles = await c.GetUpdateTitlesByKbAsync(recentInstalled.Select(u => u.HotFixId).ToList(), ct).ConfigureAwait(false);
+                if (titles.Count > 0)
+                    recentInstalled = recentInstalled
+                        .Select(u => (titles.TryGetValue(u.HotFixId, out var title) || titles.TryGetValue("KB" + u.HotFixId, out title))
+                            ? u with { Title = title }
+                            : u)
+                        .ToList();
+            }
+            catch (RemoteOperationException) when (!ct.IsCancellationRequested)
+            {
+                // Keep QFE descriptions if optional SCCM title lookup fails.
+            }
+        }
         string? dotNetSystemWebVersion = null;
         if (settings.CheckNemesIis)
             dotNetSystemWebVersion = await c.GetDotNetSystemWebVersionAsync(ct).ConfigureAwait(false);
