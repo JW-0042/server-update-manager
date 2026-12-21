@@ -484,6 +484,15 @@ public sealed class RegressionTests : IDisposable
     }
 
     [Fact]
+    public void Envelope_size_and_timeout_error_codes_are_recognized()
+    {
+        Assert.True(CimErrors.IsEnvelopeSizeCode(0x80338048u));
+        Assert.False(CimErrors.IsEnvelopeSizeCode(0x80070005u));
+        Assert.True(CimErrors.IsOperationTimeoutCode(0x80338029u));
+        Assert.False(CimErrors.IsOperationTimeoutCode(0x80070005u));
+    }
+
+    [Fact]
     public void Cache_is_scoped_to_domain_and_user()
     {
         var p = _services.Paths;

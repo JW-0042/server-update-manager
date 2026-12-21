@@ -143,9 +143,9 @@ internal sealed class CimServerConnection : IServerConnection
     public string Host { get; }
     public WinRmTransport Transport { get; }
 
-    private CimOperationOptions Options(CancellationToken ct) => new()
+    private CimOperationOptions Options(CancellationToken ct, TimeSpan? timeoutOverride = null) => new()
     {
-        Timeout = TimeSpan.FromSeconds(Math.Max(1, _settings.OperationTimeoutSeconds)),
+        Timeout = timeoutOverride ?? TimeSpan.FromSeconds(Math.Max(1, _settings.OperationTimeoutSeconds)),
         CancellationToken = ct,
     };
 
@@ -163,15 +163,29 @@ internal sealed class CimServerConnection : IServerConnection
             }
         }, ct);
 
-    private List<CimInstance> Query(string ns, string wql, CancellationToken ct)
+    private List<CimInstance> Query(string ns, string wql, CancellationToken ct, TimeSpan? timeoutOverride = null)
     {
-        using var opts = Options(ct);
+        using var opts = Options(ct, timeoutOverride);
         return _session.QueryInstances(ns, "WQL", wql, opts).ToList();
+    }
+
+    /// <summary>Retries a core WMI query once on a transient WS-Man operation timeout (0x80338029, e.g. WmiPrvSE recycle).</summary>
+    private List<CimInstance> QueryWithTimeoutRetry(string ns, string wql, CancellationToken ct)
+    {
+        try
+        {
+            return Query(ns, wql, ct);
+        }
+        catch (CimException ex) when (!ct.IsCancellationRequested && CimErrors.IsOperationTimeoutError(ex))
+        {
+            var retryTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 10, 45));
+            return Query(ns, wql, ct, retryTimeout);
+        }
     }
 
     public Task<OperatingSystemInfo> GetOperatingSystemAsync(CancellationToken ct) => Run(() =>
     {
-        var list = Query(Cimv2, "SELECT Caption, Version, LastBootUpTime, WindowsDirectory, LocalDateTime, CurrentTimeZone FROM Win32_OperatingSystem", ct);
+        var list = QueryWithTimeoutRetry(Cimv2, "SELECT Caption, Version, LastBootUpTime, WindowsDirectory, LocalDateTime, CurrentTimeZone FROM Win32_OperatingSystem", ct);
         try
         {
             if (list.Count == 0)
@@ -231,7 +245,8 @@ internal sealed class CimServerConnection : IServerConnection
             var escaped = path.Replace("\\", "\\\\").Replace("'", "\\'");
             try
             {
-                var list = Query(Cimv2, $"SELECT Version FROM CIM_DataFile WHERE Name = '{escaped}'", ct);
+                var fileTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 10, 30));
+                var list = Query(Cimv2, $"SELECT Version FROM CIM_DataFile WHERE Name = '{escaped}'", ct, fileTimeout);
                 try
                 {
                     if (list.Count == 0) continue;
@@ -254,14 +269,17 @@ internal sealed class CimServerConnection : IServerConnection
 
     private Task<string?> GetServiceStateAsync(string serviceName, CancellationToken ct) => Run(() =>
     {
-        var list = Query(Cimv2, $"SELECT Name, State FROM Win32_Service WHERE Name = '{serviceName}'", ct);
+        var list = QueryWithTimeoutRetry(Cimv2, $"SELECT Name, State FROM Win32_Service WHERE Name = '{serviceName}'", ct);
         try { return list.Count == 0 ? null : Cim.Str(list[0], "State"); }
         finally { list.ForEach(i => i.Dispose()); }
     }, ct);
 
     public Task<IReadOnlyList<SoftwareUpdateInfo>> GetUpdatesAsync(CancellationToken ct) => Run<IReadOnlyList<SoftwareUpdateInfo>>(() =>
     {
-        var list = QueryUpdates(ct);
+        // Select only the fields we need so large Description/Summary blobs don't exceed WinRM MaxEnvelopeSizekb (0x80338048).
+        var list = QueryWithTimeoutRetry(ClientSdk,
+            "SELECT UpdateID, ArticleID, Name, EvaluationState, PercentComplete, ErrorCode, Deadline FROM CCM_SoftwareUpdate WHERE ComplianceState = 0",
+            ct);
         try
         {
             return list.Select(u => new SoftwareUpdateInfo(
@@ -278,7 +296,7 @@ internal sealed class CimServerConnection : IServerConnection
         finally { list.ForEach(i => i.Dispose()); }
     }, ct);
 
-    private List<CimInstance> QueryUpdates(CancellationToken ct) =>
+    private List<CimInstance> QueryUpdatesFull(CancellationToken ct) =>
         Query(ClientSdk, "SELECT * FROM CCM_SoftwareUpdate WHERE ComplianceState = 0", ct);
 
     public Task<IReadOnlySet<string>> GetInstalledUpdateIdsAsync(CancellationToken ct) => Run<IReadOnlySet<string>>(() =>
@@ -305,7 +323,8 @@ internal sealed class CimServerConnection : IServerConnection
             Collect(@"root\ccm\SoftwareUpdates\UpdatesStore",
                 "SELECT UniqueId FROM CCM_UpdateStatus WHERE Status = 'Installed'", "UniqueId");
         }
-        catch (CimException ex) when (ex.NativeErrorCode is NativeErrorCode.InvalidNamespace or NativeErrorCode.InvalidClass or NativeErrorCode.NotFound)
+        catch (CimException ex) when (ex.NativeErrorCode is NativeErrorCode.InvalidNamespace or NativeErrorCode.InvalidClass or NativeErrorCode.NotFound
+            || (!ct.IsCancellationRequested && CimErrors.IsEnvelopeSizeError(ex)))
         {
             // Only explicit ClientSDK positives can be trusted on this client.
         }
@@ -315,12 +334,37 @@ internal sealed class CimServerConnection : IServerConnection
     public Task<IReadOnlyList<InstalledUpdateInfo>> GetRecentInstalledUpdatesAsync(int count, CancellationToken ct) =>
         Run<IReadOnlyList<InstalledUpdateInfo>>(() =>
         {
-            var list = Query(Cimv2, "SELECT HotFixID, Description, InstalledOn FROM Win32_QuickFixEngineering", ct);
+            // Cap QFE timeout at 45s so a slow/hung CBS store doesn't stall a parallel scan slot for 2 minutes
+            // and never fails the whole server scan (OS UBR + System.Web.dll still evaluate CVEs accurately).
+            var qfeTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 10, 45));
+            List<CimInstance> list;
+            var includeDescription = true;
+            try
+            {
+                list = Query(Cimv2, "SELECT HotFixID, Description, InstalledOn FROM Win32_QuickFixEngineering", ct, qfeTimeout);
+            }
+            catch (CimException ex) when (!ct.IsCancellationRequested && CimErrors.IsEnvelopeSizeError(ex))
+            {
+                // Retry with a smaller projection when the server has a tight WinRM MaxEnvelopeSizekb limit.
+                includeDescription = false;
+                try
+                {
+                    list = Query(Cimv2, "SELECT HotFixID, InstalledOn FROM Win32_QuickFixEngineering", ct, qfeTimeout);
+                }
+                catch (CimException ex2) when (!ct.IsCancellationRequested && (CimErrors.IsEnvelopeSizeError(ex2) || CimErrors.IsOperationTimeoutError(ex2)))
+                {
+                    return [];
+                }
+            }
+            catch (CimException ex) when (!ct.IsCancellationRequested && CimErrors.IsOperationTimeoutError(ex))
+            {
+                return [];
+            }
             try
             {
                 var ordered = list.Select(h => new InstalledUpdateInfo(
                         Cim.Str(h, "HotFixID"),
-                        Cim.Str(h, "Description"),
+                        includeDescription ? Cim.Str(h, "Description") : "",
                         Cim.ParseHotFixDate(h.CimInstanceProperties["InstalledOn"]?.Value)))
                     .OrderByDescending(h => h.InstalledOn ?? DateTime.MinValue)
                     .ThenByDescending(h => h.HotFixId, StringComparer.OrdinalIgnoreCase);
@@ -332,7 +376,20 @@ internal sealed class CimServerConnection : IServerConnection
     public Task<uint> InstallUpdatesAsync(IReadOnlyCollection<string> updateIds, CancellationToken ct) => Run(() =>
     {
         var wanted = new HashSet<string>(updateIds, StringComparer.OrdinalIgnoreCase);
-        var all = QueryUpdates(ct);
+        if (wanted.Count == 0) return 0u;
+
+        List<CimInstance> all;
+        try
+        {
+            all = QueryUpdatesFull(ct);
+        }
+        catch (CimException ex) when (!ct.IsCancellationRequested && CimErrors.IsEnvelopeSizeError(ex))
+        {
+            // Full CCM_SoftwareUpdate instances exceeded WinRM MaxEnvelopeSizekb; invoke locally on the server.
+            foreach (var batch in wanted.Chunk(15))
+                RunLocalPowerShell(BuildInstallUpdatesScript(batch), ct);
+            return 0u;
+        }
         try
         {
             var matched = all.Where(u => wanted.Contains(Cim.Str(u, "UpdateID"))).ToArray();
@@ -352,7 +409,7 @@ internal sealed class CimServerConnection : IServerConnection
             }
             catch (CimException ex) when (!ct.IsCancellationRequested && ShouldFallbackToLocalInvoke(ex))
             {
-                // WS-Man often rejects embedded CCM_SoftwareUpdate instance arrays (0x80041008 / 0x80041001 / NotFound).
+                // WS-Man often rejects embedded CCM_SoftwareUpdate instance arrays (0x80041008 / 0x80041001 / NotFound / 0x80338048).
                 // Fall back to invoking InstallUpdates locally on the target server via Win32_Process.Create.
                 // Chunk to stay well under the Win32_Process.Create command-line length limit.
                 foreach (var batch in matched.Select(u => Cim.Str(u, "UpdateID")).Chunk(15))
@@ -386,7 +443,8 @@ internal sealed class CimServerConnection : IServerConnection
             ccmHard = Cim.ToBool(r.OutParameters["IsHardRebootPending"]?.Value);
             deadline = Cim.ToDate(r.OutParameters["RebootDeadline"]?.Value);
         }
-        catch (CimException ex) when (ex.NativeErrorCode is NativeErrorCode.InvalidNamespace or NativeErrorCode.InvalidClass or NativeErrorCode.NotFound)
+        catch (CimException ex) when (ex.NativeErrorCode is NativeErrorCode.InvalidNamespace or NativeErrorCode.InvalidClass or NativeErrorCode.NotFound
+            || (!ct.IsCancellationRequested && CimErrors.IsEnvelopeSizeError(ex)))
         {
             // No ConfigMgr client: fall through to the Windows checks.
         }
@@ -438,15 +496,23 @@ internal sealed class CimServerConnection : IServerConnection
             CimMethodParameter.Create("sValueName", value, CimType.String, CimFlags.In),
         };
         using var opts = Options(ct);
-        using var r = _session.InvokeMethod(Cimv2, "StdRegProv", "GetMultiStringValue", args, opts);
-        return Cim.ToUInt(r.ReturnValue?.Value) == 0
-               && r.OutParameters["sValue"]?.Value is string[] values
-               && values.Any(v => !string.IsNullOrWhiteSpace(v));
+        try
+        {
+            using var r = _session.InvokeMethod(Cimv2, "StdRegProv", "GetMultiStringValue", args, opts);
+            return Cim.ToUInt(r.ReturnValue?.Value) == 0
+                   && r.OutParameters["sValue"]?.Value is string[] values
+                   && values.Any(v => !string.IsNullOrWhiteSpace(v));
+        }
+        catch (CimException ex) when (!ct.IsCancellationRequested && CimErrors.IsEnvelopeSizeError(ex))
+        {
+            // A multi-string value (e.g. PendingFileRenameOperations) that exceeds WinRM MaxEnvelopeSizekb is definitely non-empty.
+            return true;
+        }
     }
 
     public Task RestartAsync(string comment, CancellationToken ct) => Run(() =>
     {
-        var list = Query(Cimv2, "SELECT * FROM Win32_OperatingSystem", ct);
+        var list = Query(Cimv2, "SELECT Name FROM Win32_OperatingSystem", ct);
         try
         {
             using var args = new CimMethodParametersCollection
@@ -751,6 +817,22 @@ internal static class CimErrors
 
     public static bool IsCertificateOrAuthError(CimException ex) =>
         ex.NativeErrorCode == NativeErrorCode.AccessDenied || IsCertificateOrAuthCode(ErrorCode(ex));
+
+    internal static bool IsEnvelopeSizeCode(uint code) => code == 0x80338048u;
+
+    public static bool IsEnvelopeSizeError(CimException ex) =>
+        IsEnvelopeSizeCode(ErrorCode(ex))
+        || IsEnvelopeSizeCode(unchecked((uint)ex.HResult))
+        || (ex.Message?.Contains("0x80338048", StringComparison.OrdinalIgnoreCase) == true)
+        || (ex.Message?.Contains("maximum envelope size", StringComparison.OrdinalIgnoreCase) == true);
+
+    internal static bool IsOperationTimeoutCode(uint code) => code == 0x80338029u;
+
+    public static bool IsOperationTimeoutError(CimException ex) =>
+        IsOperationTimeoutCode(ErrorCode(ex))
+        || IsOperationTimeoutCode(unchecked((uint)ex.HResult))
+        || (ex.Message?.Contains("0x80338029", StringComparison.OrdinalIgnoreCase) == true)
+        || (ex.Message?.Contains("operation timeout", StringComparison.OrdinalIgnoreCase) == true);
 
     public static bool IsConnectionLost(CimException ex)
     {
