@@ -1,0 +1,58 @@
+name: screenshots
+
+# Regenerates the User Guide screenshots (docs/images) from the real WPF windows with the scripted
+# demo environment in tools/Screenshots (fictional corp.example.com servers, no network access),
+# and commits them back to the branch it ran on.
+# Run it from the Actions tab (Run workflow) after a UI change.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['tools/Screenshots/**', '.github/workflows/screenshots.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # Hosted runners start at 1024x768; the main window needs more room.
+      - name: Set screen resolution
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
+      - name: Render screenshots
+        shell: pwsh
+        run: |
+          dotnet run --project tools/Screenshots -- docs/images
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: screenshots-${{ github.sha }}
+          path: docs/images/
+          retention-days: 14
+
+      - name: Commit screenshots
+        shell: pwsh
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/images
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) { Write-Host 'No changes.'; exit 0 }
+          git commit -m 'Update User Guide screenshots [skip ci]'
+          git push origin HEAD:${{ github.ref_name }}

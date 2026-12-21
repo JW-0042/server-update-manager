@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Renders the documentation screenshots from the real WPF windows with scripted demo servers.
+       No network, no AD, no real servers: see DemoWorld.cs. Run on Windows
+       (see the screenshots workflow), with the output folder as the only argument. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>ServerUpdateManager.Screenshots</RootNamespace>
+    <AssemblyName>SumScreenshots</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The windows load their icon from the entry assembly (pack://application:,,,/Assets/app.ico). -->
+    <Resource Include="..\..\src\ServerUpdateManager.App\Assets\app.ico" Link="Assets\app.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ServerUpdateManager.App\ServerUpdateManager.App.csproj" />
+    <ProjectReference Include="..\..\src\ServerUpdateManager.Core\ServerUpdateManager.Core.csproj" />
+  </ItemGroup>
+</Project>
