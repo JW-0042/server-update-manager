@@ -199,6 +199,8 @@ internal sealed class Script(string outDir)
         await Shots.Save(main, Path.Combine(outDir, "07-restart-one-by-one.png"));
         await restart;
         grid.SelectedItems.Clear();
+        await Shots.Settle(200);
+        await vm.ScanCommand.ExecuteAsync(null);
         await Shots.Settle();
         await Shots.Save(main, Path.Combine(outDir, "08-after-restart.png"));
 
