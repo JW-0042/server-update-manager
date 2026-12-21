@@ -609,6 +609,12 @@ public sealed class RegressionTests : IDisposable
         // No duplicate rows for the .NET sub-KB or the SSU+LCU neighbour KB:
         Assert.DoesNotContain(merged, u => u.HotFixId == "KB5137289");
         Assert.DoesNotContain(merged, u => u.HotFixId == "KB5134639");
+
+        // Store UWP .NET.Native packages are filtered out, and narrow pure-CIM windows merge overlapping QFE dates.
+        Assert.True(UpdateTitleMatcher.IsNoiseTitle("9NBLGGH1HX9G-Microsoft.NET.Native.Runtime.1.1"));
+        var windows = CimServerConnection.BuildHistoryWindows(qfe, new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc), maxWindows: 6);
+        Assert.Equal(2, windows.Count); // Dec 11 + Dec 16 merge into the 28-day window; Oct 1 forms a second narrow window.
+        Assert.All(windows, w => Assert.True(w.ToUtc > w.FromUtc));
     }
 
     [Fact]

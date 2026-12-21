@@ -158,7 +158,13 @@ internal static partial class UpdateTitleMatcher
         title.Contains("Security Intelligence", StringComparison.OrdinalIgnoreCase)
         || title.Contains("Defender Antivirus", StringComparison.OrdinalIgnoreCase)
         || title.Contains("Malicious Software Removal", StringComparison.OrdinalIgnoreCase)
-        || title.Contains("WindowsAppRuntime", StringComparison.OrdinalIgnoreCase);
+        || title.Contains("WindowsAppRuntime", StringComparison.OrdinalIgnoreCase)
+        || title.Contains("Microsoft.NET.Native", StringComparison.OrdinalIgnoreCase)
+        || IsStoreProductTitle(title);
+
+    // Windows Store UWP packages log titles like "9NBLGGH1HX9G-Microsoft.StorePurchaseApp".
+    private static bool IsStoreProductTitle(string title) =>
+        title.Length > 13 && title[12] == '-' && title[..12].All(char.IsAsciiLetterOrDigit);
 
     internal static string ClassifyUpdate(string title, string fallbackDescription)
     {

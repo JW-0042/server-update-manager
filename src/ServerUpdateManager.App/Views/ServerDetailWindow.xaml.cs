@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using ServerUpdateManager.App.ViewModels;
 using ServerUpdateManager.Core.Remoting;
@@ -8,6 +9,7 @@ public partial class ServerDetailWindow : Window
 {
     private readonly ServerOperations? _operations;
     private CancellationTokenSource? _historyCts;
+    private ServerRowViewModel? _subscribedRow;
     private bool _closed;
 
     public ServerDetailWindow(ServerOperations? operations = null)
@@ -16,15 +18,34 @@ public partial class ServerDetailWindow : Window
         _operations = operations;
         Loaded += async (_, _) =>
         {
-            if (DataContext is ServerRowViewModel row && !row.HistoryLoaded)
-                await LoadHistoryAsync(row);
+            if (DataContext is ServerRowViewModel row)
+            {
+                _subscribedRow = row;
+                row.PropertyChanged += OnRowPropertyChanged;
+                if (!row.HistoryLoaded)
+                    await LoadHistoryAsync(row);
+            }
         };
         Closed += (_, _) =>
         {
             _closed = true;
+            if (_subscribedRow is not null)
+            {
+                _subscribedRow.PropertyChanged -= OnRowPropertyChanged;
+                _subscribedRow.IsLoadingHistory = false;
+                _subscribedRow = null;
+            }
             _historyCts?.Cancel();
-            if (DataContext is ServerRowViewModel r) r.IsLoadingHistory = false;
         };
+    }
+
+    private async void OnRowPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (!_closed && e.PropertyName == nameof(ServerRowViewModel.LastScan)
+            && sender is ServerRowViewModel row && !row.HistoryLoaded)
+        {
+            await LoadHistoryAsync(row);
+        }
     }
 
     private async void OnRefreshHistory(object sender, RoutedEventArgs e)

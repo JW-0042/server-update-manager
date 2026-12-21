@@ -397,18 +397,33 @@ internal sealed class CimServerConnection : IServerConnection
         return await Run<IReadOnlyList<InstalledUpdateInfo>>(() =>
         {
             var candidates = new List<UpdateTitleCandidate>();
-            try
+
+            // Tier 1 (pure CIM, works even when Defender ASR / CLM / DCOM blocks PowerShell or WUA COM):
+            // query narrow OR-free TimeGenerated windows around recent dates and QFE InstalledOn clusters (~300-450 ms each).
+            candidates.AddRange(CollectNarrowWindowEventLogCandidates(qfe, ct));
+
+            var useful = candidates.Where(c => !UpdateTitleMatcher.IsNoiseTitle(c.Title)).ToList();
+            var needFullHistoryFallback = useful.Count < 5;
+            var hasDotNet = useful.Any(c => UpdateTitleMatcher.IsDotNet(c.Title));
+            var hasSsu = useful.Any(c => UpdateTitleMatcher.IsServicingStack(c.Title));
+
+            // Tier 2 (local PowerShell supplement for CBS Servicing Stack / .NET packages and WUA DataStore when System log rolled over):
+            if (needFullHistoryFallback || !hasSsu || !hasDotNet)
             {
-                var payload = RunLocalPowerShellWithOutput(BuildInstalledHistoryScript(), ct, timeoutSeconds: 30);
-                candidates.AddRange(UpdateTitleMatcher.ParseHistoryPayload(payload));
-            }
-            catch (RemoteOperationException) when (!ct.IsCancellationRequested)
-            {
-                // Fall back to targeted SCCM + QFE if local history script cannot run on this host.
-            }
-            catch (CimException) when (!ct.IsCancellationRequested)
-            {
-                // Fall back to targeted SCCM + QFE.
+                try
+                {
+                    var payload = RunLocalPowerShellWithOutput(
+                        BuildInstalledHistoryScript(needFullHistoryFallback, hasDotNet, hasSsu), ct, timeoutSeconds: 30);
+                    candidates.AddRange(UpdateTitleMatcher.ParseHistoryPayload(payload));
+                }
+                catch (RemoteOperationException) when (!ct.IsCancellationRequested)
+                {
+                    // Pure-CIM Tier 1 + targeted SCCM still provide full titles when Win32_Process.Create is blocked.
+                }
+                catch (CimException) when (!ct.IsCancellationRequested)
+                {
+                    // Fall back to Tier 1 + targeted SCCM.
+                }
             }
 
             var topArticles = qfe.Take(Math.Max(maxCount, 10))
@@ -421,6 +436,80 @@ internal sealed class CimServerConnection : IServerConnection
 
             return UpdateTitleMatcher.BuildInstalledHistory(qfe, candidates, maxCount);
         }, ct).ConfigureAwait(false);
+    }
+
+    internal static IReadOnlyList<(DateTime FromUtc, DateTime ToUtc)> BuildHistoryWindows(
+        IReadOnlyList<InstalledUpdateInfo> qfe, DateTime utcNow, int maxWindows = 6)
+    {
+        var raw = new List<(DateTime From, DateTime To)>
+        {
+            // Always cover the last 28 days so recent .NET / Servicing Stack installs without a QFE row are included.
+            (utcNow.Date.AddDays(-28), utcNow.Date.AddDays(1)),
+        };
+
+        foreach (var fix in qfe.Where(f => f.InstalledOn.HasValue).Take(10))
+        {
+            var day = fix.InstalledOn!.Value.Date;
+            var from = DateTime.SpecifyKind(day.AddDays(-7), DateTimeKind.Local).ToUniversalTime();
+            var to = DateTime.SpecifyKind(day.AddDays(2), DateTimeKind.Local).ToUniversalTime();
+            if (to > from) raw.Add((from, to));
+        }
+
+        // Merge overlapping/adjacent intervals (sorted newest-first, then merge properly).
+        var sorted = raw.OrderBy(w => w.From).ToList();
+        var merged = new List<(DateTime From, DateTime To)>();
+        foreach (var w in sorted)
+        {
+            if (merged.Count == 0 || w.From > merged[^1].To)
+                merged.Add(w);
+            else if (w.To > merged[^1].To)
+                merged[^1] = (merged[^1].From, w.To);
+        }
+
+        return merged
+            .OrderByDescending(w => w.To)
+            .Take(maxWindows)
+            .ToList();
+    }
+
+    private List<UpdateTitleCandidate> CollectNarrowWindowEventLogCandidates(IReadOnlyList<InstalledUpdateInfo> qfe, CancellationToken ct)
+    {
+        var candidates = new List<UpdateTitleCandidate>();
+        var windows = BuildHistoryWindows(qfe, DateTime.UtcNow, maxWindows: 6);
+        var windowTimeout = TimeSpan.FromSeconds(Math.Clamp(_settings.OperationTimeoutSeconds, 8, 15));
+
+        foreach (var (fromUtc, toUtc) in windows)
+        {
+            ct.ThrowIfCancellationRequested();
+            // Keep each query OR-free so WMI uses its TimeGenerated bounds early-stop (~0.3-0.5s per window).
+            var wql = "SELECT TimeGenerated, InsertionStrings FROM Win32_NTLogEvent " +
+                      "WHERE Logfile = 'System' AND SourceName = 'Microsoft-Windows-WindowsUpdateClient' AND EventCode = 19 " +
+                      $"AND TimeGenerated >= '{fromUtc:yyyyMMddHHmmss}.000000+000' " +
+                      $"AND TimeGenerated < '{toUtc:yyyyMMddHHmmss}.000000+000'";
+            try
+            {
+                var rows = Query(Cimv2, wql, ct, windowTimeout);
+                try
+                {
+                    foreach (var row in rows)
+                    {
+                        var strings = row.CimInstanceProperties["InsertionStrings"]?.Value as string[];
+                        var title = strings is { Length: > 0 } ? strings[0] : "";
+                        if (string.IsNullOrWhiteSpace(title) || UpdateTitleMatcher.IsNoiseTitle(title)) continue;
+                        var candidate = UpdateTitleCandidate.Create(null, title, UpdateTitleSource.WindowsUpdateHistory,
+                            installedAt: Cim.Date(row, "TimeGenerated"));
+                        if (candidate.Title.Length > 0)
+                            candidates.Add(candidate);
+                    }
+                }
+                finally { rows.ForEach(i => i.Dispose()); }
+            }
+            catch (CimException) when (!ct.IsCancellationRequested)
+            {
+                // Non-fatal: continue with remaining windows / supplements.
+            }
+        }
+        return candidates;
     }
 
     private List<UpdateTitleCandidate> CollectTargetedSccmCandidates(IReadOnlyList<string> articles, CancellationToken ct)
@@ -782,73 +871,109 @@ internal sealed class CimServerConnection : IServerConnection
 
     internal static string WrapOutputScript(string script, string key) => $$"""
         $ErrorActionPreference = 'Stop'
-        $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('{{key}}', [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Microsoft.Win32.RegistryOptions]::Volatile)
+        $regPath = 'HKLM:\{{key}}'
+        New-Item -Path $regPath -Force | Out-Null
         try {
             $lines = @(& { {{script}} })
             $text = ($lines -join "`n")
-            if ($text.Length -gt 60000) { $text = $text.Substring(0, 60000) }
-            $key.SetValue('Result', 'OK:' + $text)
+            if ($text.Length -gt 60000) { $text = $text -replace '(?s)^(.{60000}).*$', '$1' }
+            Set-ItemProperty -Path $regPath -Name 'Result' -Value ('OK:' + $text)
         } catch {
-            $key.SetValue('Result', 'Error: ' + $_.Exception.Message)
+            Set-ItemProperty -Path $regPath -Name 'Result' -Value ('Error: ' + $_.Exception.Message)
             exit 1
-        } finally { $key.Dispose() }
+        }
         """;
 
     /// <summary>
-    /// Fast local collector for installed OS, .NET Framework, and Servicing Stack updates:
-    /// 1) WUA COM QueryHistory (~100 ms), 2) indexed Get-WinEvent fallback (~400 ms), 3) CBS Servicing Stack packages.
+    /// Constrained-Language-safe local collector for CBS Servicing Stack / .NET packages and, when needed,
+    /// full WUA COM history (up to 3000 entries, bypassing Defender spam) + full Event 19 history (no 300-event cutoff).
+    /// Avoids .NET method invocations so it runs cleanly even under AppLocker/WDAC ConstrainedLanguage mode.
     /// </summary>
-    internal static string BuildInstalledHistoryScript() => """
-        $noise = 'KB2267602|KB4052623|KB890830|KB915597|KB2461484|KB4023057|KB5001716|Security Intelligence|Defender Antivirus|Malicious Software Removal|WindowsAppRuntime'
-        $rows = New-Object System.Collections.Generic.List[string]
-        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        function Add-Row([DateTime]$dt, [string]$title) {
-            if ([string]::IsNullOrWhiteSpace($title) -or $title -match $noise) { return }
-            $t = ($title -replace '[\r\n\t]+', ' ').Trim()
-            if ($t -notmatch 'KB\d{5,8}|Servicing Stack|\.NET') { return }
-            if ($seen.Add($t)) { $rows.Add($dt.ToString('yyyy-MM-dd HH:mm:ss') + "`t" + $t) }
-        }
-        try {
-            $s = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
-            $n = $s.GetTotalHistoryCount()
-            if ($n -gt 0) {
-                foreach ($h in $s.QueryHistory(0, [Math]::Min($n, 300))) {
-                    if ($h.ResultCode -eq 2 -and $h.Operation -eq 1) {
-                        Add-Row $h.Date.ToLocalTime() $h.Title
-                        if ($rows.Count -ge 25) { break }
-                    }
+    internal static string BuildInstalledHistoryScript(
+        bool includeWuaAndEventLog = true, bool hasDotNet = false, bool hasSsu = false) => $$"""
+        $noise = 'KB2267602|KB4052623|KB890830|KB915597|KB2461484|KB4023057|KB5001716|Security Intelligence|Defender Antivirus|Malicious Software Removal|WindowsAppRuntime|Microsoft\.NET\.Native|^[A-Z0-9]{12}-'
+        $isFull = $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage'
+        $seen = @{}
+        $hasDotNet = {{(hasDotNet ? "$true" : "$false")}}
+        $hasSsu = {{(hasSsu ? "$true" : "$false")}}
+        $rows = @(
+            if ({{(includeWuaAndEventLog ? "$true" : "$false")}}) {
+                $count = 0
+                if ($isFull) {
+                    try {
+                        $s = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+                        $n = $s.GetTotalHistoryCount()
+                        if ($n -gt 0) {
+                            $take = if ($n -lt 3000) { $n } else { 3000 }
+                            foreach ($h in $s.QueryHistory(0, $take)) {
+                                if ($h.ResultCode -eq 2 -and $h.Operation -eq 1 -and $h.Title -and $h.Title -notmatch $noise) {
+                                    $t = $h.Title -replace '[\r\n\t]+', ' ' -replace '^\s+|\s+$', ''
+                                    if ($t -match 'KB\d{5,8}|Servicing Stack|\.NET' -and -not $seen[$t]) {
+                                        $seen[$t] = $true
+                                        if ($t -match '\.NET') { $hasDotNet = $true }
+                                        if ($t -match 'Servicing Stack') { $hasSsu = $true }
+                                        (Get-Date $h.Date.ToLocalTime() -Format 'yyyy-MM-dd HH:mm:ss') + "`t" + $t
+                                        $count++
+                                        if ($count -ge 30) { break }
+                                    }
+                                }
+                            }
+                        }
+                    } catch { }
+                }
+                if ($count -lt 15) {
+                    try {
+                        $evs = Get-WinEvent -LogName System -FilterXPath "*[System[Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and EventID=19]]" -ErrorAction SilentlyContinue
+                        foreach ($e in $evs) {
+                            if ($e -and $e.Properties.Count -gt 0 -and $e.TimeCreated) {
+                                $rawTitle = [string]$e.Properties[0].Value
+                                if ($rawTitle -and $rawTitle -notmatch $noise) {
+                                    $t = $rawTitle -replace '[\r\n\t]+', ' ' -replace '^\s+|\s+$', ''
+                                    if ($t -match 'KB\d{5,8}|Servicing Stack|\.NET' -and -not $seen[$t]) {
+                                        $seen[$t] = $true
+                                        if ($t -match '\.NET') { $hasDotNet = $true }
+                                        if ($t -match 'Servicing Stack') { $hasSsu = $true }
+                                        (Get-Date $e.TimeCreated -Format 'yyyy-MM-dd HH:mm:ss') + "`t" + $t
+                                        $count++
+                                        if ($count -ge 30) { break }
+                                    }
+                                }
+                            }
+                        }
+                    } catch { }
                 }
             }
-        } catch { }
-        if ($rows.Count -lt 10) {
-            try {
-                $evs = Get-WinEvent -FilterHashtable @{ LogName='System'; ProviderName='Microsoft-Windows-WindowsUpdateClient'; Id=19 } -MaxEvents 300 -ErrorAction SilentlyContinue
-                foreach ($e in $evs) {
-                    if ($e.Properties.Count -gt 0 -and $e.TimeCreated) {
-                        Add-Row $e.TimeCreated ([string]$e.Properties[0].Value)
-                        if ($rows.Count -ge 25) { break }
+            if (-not $hasSsu -or -not $hasDotNet) {
+                try {
+                    $cbsRoot = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
+                    $cbsItems = Get-ChildItem -LiteralPath $cbsRoot -ErrorAction SilentlyContinue | Where-Object {
+                        (-not $hasSsu -and $_.PSChildName -like 'Package_for_ServicingStack*') -or (-not $hasDotNet -and $_.PSChildName -like 'Package_for_DotNetRollup*')
                     }
-                }
-            } catch { }
-        }
-        try {
-            $cbsRoot = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
-            $hasDotNet = @($rows | Where-Object { $_ -match '\.NET' }).Count -gt 0
-            $cbsKeys = (Get-Item $cbsRoot -ErrorAction SilentlyContinue).GetSubKeyNames() | Where-Object {
-                $_ -like 'Package_for_ServicingStack*' -or (-not $hasDotNet -and $_ -like 'Package_for_DotNetRollup*')
-            }
-            foreach ($k in $cbsKeys) {
-                $p = Get-ItemProperty "$cbsRoot\$k" -ErrorAction SilentlyContinue
-                if ($p.CurrentState -eq 112 -and $null -ne $p.InstallTimeHigh -and $null -ne $p.InstallTimeLow) {
-                    $ft = ([Int64]$p.InstallTimeHigh -shl 32) -bor ([Int64]$p.InstallTimeLow -band 0xFFFFFFFFL)
-                    if ($ft -gt 0) {
-                        $ver = ($k -split '~~')[-1]
-                        $label = if ($k -like 'Package_for_DotNetRollup*') { ".NET Framework Cumulative Update ($ver)" } else { "Servicing Stack Update ($ver)" }
-                        Add-Row ([DateTime]::FromFileTime($ft)) $label
+                    foreach ($item in $cbsItems) {
+                        $p = Get-ItemProperty -LiteralPath $item.PSPath -ErrorAction SilentlyContinue
+                        if ($p -and $p.CurrentState -eq 112) {
+                            $dt = $null
+                            if ($isFull -and $null -ne $p.InstallTimeHigh -and $null -ne $p.InstallTimeLow) {
+                                $ft = ([Int64]$p.InstallTimeHigh -shl 32) -bor ([Int64]$p.InstallTimeLow -band 0xFFFFFFFFL)
+                                if ($ft -gt 0) { $dt = [DateTime]::FromFileTime($ft) }
+                            }
+                            if (-not $dt) {
+                                $mum = Get-Item -LiteralPath "$env:WINDIR\servicing\Packages\$($item.PSChildName).mum" -ErrorAction SilentlyContinue
+                                if ($mum) { $dt = $mum.LastWriteTime }
+                            }
+                            if ($dt) {
+                                $ver = ($item.PSChildName -split '~~')[-1]
+                                $label = if ($item.PSChildName -like 'Package_for_DotNetRollup*') { ".NET Framework Cumulative Update ($ver)" } else { "Servicing Stack Update ($ver)" }
+                                if (-not $seen[$label]) {
+                                    $seen[$label] = $true
+                                    (Get-Date $dt -Format 'yyyy-MM-dd HH:mm:ss') + "`t" + $label
+                                }
+                            }
+                        }
                     }
-                }
+                } catch { }
             }
-        } catch { }
+        )
         $rows
         """;
 
