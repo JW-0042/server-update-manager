@@ -62,7 +62,8 @@ internal static class Program
             }
             finally
             {
-                Dispatcher.CurrentDispatcher.InvokeShutdown();
+                Console.Out.Flush();
+                Environment.Exit(_exitCode);
             }
         });
         Dispatcher.Run();

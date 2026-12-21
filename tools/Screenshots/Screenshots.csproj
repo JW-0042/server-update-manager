@@ -11,6 +11,10 @@
     <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The windows load their icon from the entry assembly (pack://application:,,,/Assets/app.ico). -->
+    <Resource Include="..\..\src\ServerUpdateManager.App\Assets\app.ico" Link="Assets\app.ico" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\ServerUpdateManager.App\ServerUpdateManager.App.csproj" />
     <ProjectReference Include="..\..\src\ServerUpdateManager.Core\ServerUpdateManager.Core.csproj" />
   </ItemGroup>
