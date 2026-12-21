@@ -40,6 +40,15 @@ internal static class Program
         app.InitializeComponent();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
+        // Never hang a CI runner: give up after a few minutes.
+        var watchdog = new Thread(() =>
+        {
+            Thread.Sleep(TimeSpan.FromMinutes(6));
+            Console.Error.WriteLine("Watchdog: screenshots did not finish in time.");
+            Environment.Exit(2);
+        }) { IsBackground = true };
+        watchdog.Start();
+
         Dispatcher.CurrentDispatcher.BeginInvoke(async () =>
         {
             try
@@ -95,6 +104,7 @@ internal sealed class Script(string outDir)
         services.Groups.Save(DemoWorld.Groups());
 
         // ---- 1. Sign-in ----
+        Shots.Step("1. Sign-in");
         var login = new LoginWindow(services) { WindowStartupLocation = WindowStartupLocation.Manual, Left = 40, Top = 40 };
         Shots.PrepareLarge(login);
         login.Show();
@@ -110,6 +120,7 @@ internal sealed class Script(string outDir)
         services.Log.Write(services.OperatorName, "-", "Sign-in", "OK");
 
         // ---- 2. Main window after Check status ----
+        Shots.Step("2. Main window after Check status");
         var vm = new MainViewModel(services);
         var main = new MainWindow { DataContext = vm, WindowStartupLocation = WindowStartupLocation.Manual, Left = 0, Top = 0, Width = 1560, Height = 860 };
         vm.Dialogs = new DemoDialogs();
@@ -126,6 +137,7 @@ internal sealed class Script(string outDir)
         await Shots.Save(main, Path.Combine(outDir, "02-main-window.png"));
 
         // ---- 3. Install on two servers while a status check runs on the others ----
+        Shots.Step("3. Install on two servers while a status check runs on the others");
         var web02 = vm.Row("web02.corp.example.com");
         var web06 = vm.Row("web06.corp.example.com");
         Select(grid, web02, web06);
@@ -140,6 +152,7 @@ internal sealed class Script(string outDir)
         await Shots.Save(main, Path.Combine(outDir, "03-install-in-progress.png"));
 
         // ---- 4. Server details of a server that is installing ----
+        Shots.Step("4. Server details of a server that is installing");
         var detail = new ServerDetailWindow { DataContext = web06, WindowStartupLocation = WindowStartupLocation.Manual, Left = 60, Top = 60 };
         Shots.PrepareLarge(detail);
         detail.Show();
@@ -155,6 +168,7 @@ internal sealed class Script(string outDir)
         await Shots.Settle();
 
         // ---- 5. Select pending restart ----
+        Shots.Step("5. Select pending restart");
         grid.SelectedItems.Clear();
         vm.SelectPendingRebootCommand.Execute(null);
         grid.Focus();
@@ -162,6 +176,7 @@ internal sealed class Script(string outDir)
         await Shots.Save(main, Path.Combine(outDir, "05-select-pending-restart.png"));
 
         // ---- 6. Server details after install: restart reasons and history ----
+        Shots.Step("6. Server details after install: restart reasons and history");
         detail = new ServerDetailWindow { DataContext = web02, WindowStartupLocation = WindowStartupLocation.Manual, Left = 60, Top = 60 };
         Shots.PrepareLarge(detail);
         detail.Show();
@@ -170,6 +185,7 @@ internal sealed class Script(string outDir)
         detail.Close();
 
         // ---- 7. Restart one by one ----
+        Shots.Step("7. Restart one by one");
         main.Activate();
         vm.Parallel = false;
         vm.StopOnError = true;
@@ -184,6 +200,7 @@ internal sealed class Script(string outDir)
         await Shots.Save(main, Path.Combine(outDir, "08-after-restart.png"));
 
         // ---- 9. AD browser ----
+        Shots.Step("9. AD browser");
         var adVm = new AdBrowserViewModel(services, vm);
         var ad = new AdBrowserWindow { DataContext = adVm, WindowStartupLocation = WindowStartupLocation.Manual, Left = 30, Top = 30, Width = 1250, Height = 640 };
         Shots.PrepareLarge(ad);
@@ -219,8 +236,10 @@ internal static class Shots
     public static async Task Settle(int ms = 500)
     {
         await Task.Delay(ms);
-        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        await Dispatcher.Yield(DispatcherPriority.Background);
     }
+
+    public static void Step(string text) => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {text}");
 
     public static async Task WaitUntil(Func<bool> condition, TimeSpan timeout)
     {
@@ -236,12 +255,15 @@ internal static class Shots
     {
         w.Activate();
         await Settle(300);
+        Step("Saving " + Path.GetFileName(path));
         SaveContent(w, path);
         var framesDir = Path.Combine(Path.GetDirectoryName(path)!, "_frames");
         Directory.CreateDirectory(framesDir);
         try
         {
-            SaveFrame(w, Path.Combine(framesDir, Path.GetFileName(path)));
+            // PrintWindow sends messages to the window's (this) thread, so call it from another thread.
+            var hwnd = new WindowInteropHelper(w).Handle;
+            await Task.Run(() => SaveFrame(hwnd, Path.Combine(framesDir, Path.GetFileName(path)))).WaitAsync(TimeSpan.FromSeconds(15));
         }
         catch (Exception ex)
         {
@@ -279,9 +301,8 @@ internal static class Shots
     }
 
     /// <summary>Real window including the Windows title bar, through PrintWindow (1x).</summary>
-    private static void SaveFrame(Window w, string path)
+    private static void SaveFrame(IntPtr hwnd, string path)
     {
-        var hwnd = new WindowInteropHelper(w).Handle;
         if (!Native.GetWindowRect(hwnd, out var wr)) throw new InvalidOperationException("GetWindowRect failed");
         var fr = wr;
         Native.DwmGetWindowAttribute(hwnd, 9, out fr, Marshal.SizeOf<Native.RECT>());
