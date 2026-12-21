@@ -100,10 +100,11 @@ internal sealed class Script(string outDir)
         s.DetectIis = true;
         s.CheckIis2Bleed = s.CheckNemesIis = s.CheckCve2026105519 = true;
         s.InstallPollSeconds = 10;
-        s.HiddenColumns = ["Server time"];
+        s.HiddenColumns = ["Time zone"];
         services.SaveSettings();
         services.Groups.Save(DemoWorld.Groups());
 
+        Shots.Step($"Screen {SystemParameters.PrimaryScreenWidth}x{SystemParameters.PrimaryScreenHeight}");
         // ---- 1. Sign-in ----
         Shots.Step("1. Sign-in");
         var login = new LoginWindow(services) { WindowStartupLocation = WindowStartupLocation.Manual, Left = 40, Top = 40 };
@@ -123,7 +124,7 @@ internal sealed class Script(string outDir)
         // ---- 2. Main window after Check status ----
         Shots.Step("2. Main window after Check status");
         var vm = new MainViewModel(services);
-        var main = new MainWindow { DataContext = vm, WindowStartupLocation = WindowStartupLocation.Manual, Left = 0, Top = 0, Width = 1560, Height = 860 };
+        var main = new MainWindow { DataContext = vm, WindowStartupLocation = WindowStartupLocation.Manual, Left = 0, Top = 0, Width = 1880, Height = 900 };
         vm.Dialogs = new DemoDialogs();
         DeferLogAutoScroll(main, vm);
         Shots.PrepareLarge(main);
@@ -155,10 +156,10 @@ internal sealed class Script(string outDir)
 
         // ---- 4. Server details of a server that is installing ----
         Shots.Step("4. Server details of a server that is installing");
-        var detail = new ServerDetailWindow { DataContext = web06, WindowStartupLocation = WindowStartupLocation.Manual, Left = 60, Top = 60 };
+        var detail = new ServerDetailWindow { DataContext = web06, WindowStartupLocation = WindowStartupLocation.Manual, Left = 60, Top = 60, Width = 1180, Height = 600 };
         Shots.PrepareLarge(detail);
         detail.Show();
-        await Shots.WaitUntil(() => web06.Updates.Any(u => u.EvaluationState == UpdateEvaluationState.Installing), TimeSpan.FromSeconds(60));
+        await Shots.WaitUntil(() => web06.Updates.Any(u => u.EvaluationState == UpdateEvaluationState.Installing && u.PercentComplete >= 45), TimeSpan.FromSeconds(60));
         await Shots.Settle();
         await Shots.Save(detail, Path.Combine(outDir, "04-server-details-installing.png"));
         detail.Close();
@@ -179,7 +180,7 @@ internal sealed class Script(string outDir)
 
         // ---- 6. Server details after install: restart reasons and history ----
         Shots.Step("6. Server details after install: restart reasons and history");
-        detail = new ServerDetailWindow { DataContext = web02, WindowStartupLocation = WindowStartupLocation.Manual, Left = 60, Top = 60 };
+        detail = new ServerDetailWindow { DataContext = web02, WindowStartupLocation = WindowStartupLocation.Manual, Left = 60, Top = 60, Width = 1180, Height = 600 };
         Shots.PrepareLarge(detail);
         detail.Show();
         await Shots.Settle();
@@ -257,7 +258,7 @@ internal sealed class Script(string outDir)
 
 internal static class Shots
 {
-    public const double Scale = 2.0;
+    public const double Scale = 1.0;
 
     public static async Task Settle(int ms = 500)
     {
@@ -281,19 +282,18 @@ internal static class Shots
     {
         w.Activate();
         await Settle(300);
-        Step("Saving " + Path.GetFileName(path));
-        SaveContent(w, path);
-        var framesDir = Path.Combine(Path.GetDirectoryName(path)!, "_frames");
-        Directory.CreateDirectory(framesDir);
+        Step($"Saving {Path.GetFileName(path)} ({w.ActualWidth}x{w.ActualHeight})");
         try
         {
-            // PrintWindow sends messages to the window's (this) thread, so call it from another thread.
+            // The real window with its Windows title bar. PrintWindow sends messages to the window's
+            // (this) thread, so call it from another thread.
             var hwnd = new WindowInteropHelper(w).Handle;
-            await Task.Run(() => SaveFrame(hwnd, Path.Combine(framesDir, Path.GetFileName(path)))).WaitAsync(TimeSpan.FromSeconds(15));
+            await Task.Run(() => SaveFrame(hwnd, path)).WaitAsync(TimeSpan.FromSeconds(15));
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"PrintWindow failed for {path}: {ex.Message}");
+            Console.WriteLine($"PrintWindow failed for {path} ({ex.Message}); saving the client area instead.");
+            SaveContent(w, path);
         }
         Console.WriteLine("Saved " + path);
     }

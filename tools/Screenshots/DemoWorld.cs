@@ -80,6 +80,9 @@ internal sealed class DemoServer
         ["KB5128190"] = "2026-11 Cumulative Update for Microsoft server operating system version 21H2 for x64-based Systems (KB5128190)",
         ["KB5128188"] = "2026-11 Cumulative Update for Windows Server 2019 for x64-based Systems (KB5128188)",
         ["KB5128187"] = "2026-11 Cumulative Update for Windows Server 2016 for x64-based Systems (KB5128187)",
+        ["KB5126845"] = "2026-11 Cumulative Update for .NET Framework 3.5 and 4.8 for Microsoft server operating system version 21H2 for x64 (KB5126845)",
+        ["KB5126840"] = "2026-11 Cumulative Update for .NET Framework 4.8 for Windows Server 2016 for x64 (KB5126840)",
+        ["KB5034439"] = "2026-10 Cumulative Update for Microsoft server operating system version 21H2 for x64-based Systems (KB5034439)",
         ["KB5143600"] = "2026-12 Servicing Stack Update for Windows Server 2016 for x64-based Systems (KB5143600)",
     };
 
@@ -236,7 +239,7 @@ internal sealed class DemoConnection(DemoServer s) : IServerConnection
 internal sealed class DemoWorld : IRemoteServerService, IServerDirectory
 {
     public const string Domain = "corp.example.com";
-    public const string User = "adm.patching";
+    public const string User = "adm.ops";
 
     private readonly Dictionary<string, DemoServer> _servers = new(StringComparer.OrdinalIgnoreCase);
 

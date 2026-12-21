@@ -28,6 +28,12 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      # Hosted runners start at 1024x768; the main window needs more room.
+      - name: Set screen resolution
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
       - name: Render screenshots
         shell: pwsh
         run: |
